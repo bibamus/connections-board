@@ -1,15 +1,21 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import {
   batchPositionsSchema,
+  branchGraphSchema,
   createConnectionSchema,
   createConnectionTypeSchema,
   createGraphSchema,
   createPersonPropertyDefSchema,
   createPersonSchema,
+  createSnapshotSchema,
   deleteConnectionTypeOptionsSchema,
+  diffQuerySchema,
+  historyQuerySchema,
   importGraphSchema,
   inviteGraphMemberSchema,
+  restoreGraphSchema,
+  revisionParamSchema,
   updateConnectionSchema,
   updateConnectionTypeSchema,
   updateGraphAccessSchema,
@@ -17,17 +23,38 @@ import {
   updateGraphSchema,
   updatePersonPropertyDefSchema,
   updatePersonSchema,
+  updateSnapshotSchema,
 } from '@connections/shared';
 import type { GraphService } from '../services/graphService.js';
+import type { HistoryService } from '../services/historyService.js';
+import type { MutationActor } from '../services/eventRecorder.js';
 import type { PermissionService } from '../services/permissionService.js';
 import type { WorkspaceService } from '../services/workspaceService.js';
 import type { RealtimeGateway } from '../realtime/socketServer.js';
 import { AppError } from '../services/errors.js';
 import { requireAuthUser } from './auth.js';
 
+function getRequestActor(request: FastifyRequest): MutationActor {
+  const user = request.authUser;
+  const headerName = request.headers['x-actor-name'];
+  const headerColor = request.headers['x-actor-color'];
+  const headerClientId = request.headers['x-client-id'];
+  return {
+    userId: user?.id ?? null,
+    name:
+      user?.displayName ??
+      (typeof headerName === 'string' && headerName.trim() ? headerName.trim().slice(0, 60) : 'Guest'),
+    color:
+      user?.color ??
+      (typeof headerColor === 'string' && headerColor.trim() ? headerColor.trim() : '#6366f1'),
+    clientId: typeof headerClientId === 'string' ? headerClientId.trim() : '',
+  };
+}
+
 export function registerApiRoutes(
   fastify: FastifyInstance,
   graphService: GraphService,
+  historyService: HistoryService,
   permissionService: PermissionService,
   workspaceService: WorkspaceService,
   realtime: RealtimeGateway,
@@ -116,8 +143,20 @@ export function registerApiRoutes(
       const user = requireAuthUser(request);
       await workspaceService.assertUserInWorkspace(patch.workspaceId, user.id);
     }
-    const result = await graphService.updateGraph(request.params.graphId, patch);
-    realtime.broadcastToGraph(request.params.graphId, 'graph:updated', result);
+    const result = await graphService.updateGraph(
+      request.params.graphId,
+      patch,
+      getRequestActor(request),
+    );
+    realtime.broadcastToGraph(request.params.graphId, 'graph:updated', {
+      revision: result.revision,
+      name: result.name,
+      description: result.description,
+      updatedAt: result.updatedAt,
+    });
+    realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+      event: result.event,
+    });
     return result;
   });
 
@@ -138,10 +177,152 @@ export function registerApiRoutes(
       'owner',
     );
     const payload = importGraphSchema.parse(request.body);
-    const snapshot = await graphService.importGraph(request.params.graphId, payload);
+    const { snapshot, event } = await graphService.importGraphWithEvent(
+      request.params.graphId,
+      payload,
+      getRequestActor(request),
+    );
     await realtime.broadcastImportedSnapshot(request.params.graphId, snapshot);
+    realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', { event });
     return snapshot;
   });
+
+  // ==================== Version History, Diffs, Snapshots, Restore & Branch ====================
+
+  fastify.get<{
+    Params: { graphId: string };
+    Querystring: { cursor?: string; limit?: string; snapshotsOnly?: string };
+  }>('/api/graphs/:graphId/history', async (request) => {
+    await permissionService.requireRole(
+      request.params.graphId,
+      request.authUser?.id ?? null,
+      'viewer',
+    );
+    const query = historyQuerySchema.parse(request.query);
+    return historyService.listHistory(request.params.graphId, query);
+  });
+
+  fastify.get<{ Params: { graphId: string; revision: string } }>(
+    '/api/graphs/:graphId/revisions/:revision',
+    async (request) => {
+      const { role } = await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'viewer',
+      );
+      const { revision } = revisionParamSchema.parse(request.params);
+      return historyService.reconstructRevision(request.params.graphId, revision, role);
+    },
+  );
+
+  fastify.get<{
+    Params: { graphId: string };
+    Querystring: { from?: string; to?: string };
+  }>('/api/graphs/:graphId/diff', async (request) => {
+    const { role } = await permissionService.requireRole(
+      request.params.graphId,
+      request.authUser?.id ?? null,
+      'viewer',
+    );
+    const { from, to } = diffQuerySchema.parse(request.query);
+    return historyService.computeDiff(request.params.graphId, from, to, role);
+  });
+
+  fastify.post<{ Params: { graphId: string } }>(
+    '/api/graphs/:graphId/snapshots',
+    async (request, reply) => {
+      await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'editor',
+      );
+      const input = createSnapshotSchema.parse(request.body);
+      const snapshot = await historyService.createNamedSnapshot(
+        request.params.graphId,
+        input,
+        getRequestActor(request),
+      );
+      return reply.status(201).send(snapshot);
+    },
+  );
+
+  fastify.patch<{ Params: { graphId: string; snapshotId: string } }>(
+    '/api/graphs/:graphId/snapshots/:snapshotId',
+    async (request) => {
+      await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'editor',
+      );
+      const patch = updateSnapshotSchema.parse(request.body);
+      return historyService.updateNamedSnapshot(
+        request.params.graphId,
+        request.params.snapshotId,
+        patch,
+      );
+    },
+  );
+
+  fastify.delete<{ Params: { graphId: string; snapshotId: string } }>(
+    '/api/graphs/:graphId/snapshots/:snapshotId',
+    async (request) => {
+      await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'editor',
+      );
+      return historyService.deleteNamedSnapshot(request.params.graphId, request.params.snapshotId);
+    },
+  );
+
+  fastify.post<{ Params: { graphId: string } }>(
+    '/api/graphs/:graphId/restore',
+    async (request) => {
+      const { role } = await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'editor',
+      );
+      const { revision } = restoreGraphSchema.parse(request.body);
+      const actor = getRequestActor(request);
+      const result = await historyService.restoreRevision(
+        request.params.graphId,
+        revision,
+        actor,
+        role,
+      );
+      await realtime.broadcastRestoredSnapshot(
+        request.params.graphId,
+        result.snapshot,
+        result.restoredFromRevision,
+        result.event.actorName,
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
+      return result;
+    },
+  );
+
+  fastify.post<{ Params: { graphId: string } }>(
+    '/api/graphs/:graphId/branch',
+    async (request, reply) => {
+      const user = request.authUser;
+      if (!user && (permissionService.config.authRequired || !permissionService.config.allowGuestGraphs)) {
+        throw new AppError(401, 'Sign in required to branch a graph');
+      }
+      await permissionService.requireRole(
+        request.params.graphId,
+        user?.id ?? null,
+        'viewer',
+      );
+      const input = branchGraphSchema.parse(request.body);
+      const branched = await historyService.branchFromRevision(request.params.graphId, input, {
+        ownerId: user?.id ?? null,
+      });
+      return reply.status(201).send(branched);
+    },
+  );
 
   // ==================== Graph Access, Members & Invites ====================
 
@@ -248,8 +429,18 @@ export function registerApiRoutes(
       'editor',
     );
     const input = createPersonSchema.parse(request.body);
-    const result = await graphService.createPerson(request.params.graphId, input);
-    realtime.broadcastToGraph(request.params.graphId, 'person:created', result);
+    const result = await graphService.createPerson(
+      request.params.graphId,
+      input,
+      getRequestActor(request),
+    );
+    realtime.broadcastToGraph(request.params.graphId, 'person:created', {
+      revision: result.revision,
+      person: result.person,
+    });
+    realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+      event: result.event,
+    });
     return reply.status(201).send(result);
   });
 
@@ -266,8 +457,15 @@ export function registerApiRoutes(
         request.params.graphId,
         request.params.personId,
         patch,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'person:updated', result);
+      realtime.broadcastToGraph(request.params.graphId, 'person:updated', {
+        revision: result.revision,
+        person: result.person,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -283,8 +481,16 @@ export function registerApiRoutes(
       const result = await graphService.deletePerson(
         request.params.graphId,
         request.params.personId,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'person:deleted', result);
+      realtime.broadcastToGraph(request.params.graphId, 'person:deleted', {
+        revision: result.revision,
+        personId: result.personId,
+        deletedConnectionIds: result.deletedConnectionIds,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -298,8 +504,18 @@ export function registerApiRoutes(
         'editor',
       );
       const { positions } = batchPositionsSchema.parse(request.body);
-      const result = await graphService.commitNodePositions(request.params.graphId, positions);
-      realtime.broadcastToGraph(request.params.graphId, 'nodes:positions_committed', result);
+      const result = await graphService.commitNodePositions(
+        request.params.graphId,
+        positions,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'nodes:positions_committed', {
+        revision: result.revision,
+        positions: result.positions,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -315,8 +531,18 @@ export function registerApiRoutes(
         'editor',
       );
       const input = createConnectionTypeSchema.parse(request.body);
-      const result = await graphService.createConnectionType(request.params.graphId, input);
-      realtime.broadcastToGraph(request.params.graphId, 'connection_type:created', result);
+      const result = await graphService.createConnectionType(
+        request.params.graphId,
+        input,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'connection_type:created', {
+        revision: result.revision,
+        connectionType: result.connectionType,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return reply.status(201).send(result);
     },
   );
@@ -334,8 +560,15 @@ export function registerApiRoutes(
         request.params.graphId,
         request.params.typeId,
         patch,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'connection_type:updated', result);
+      realtime.broadcastToGraph(request.params.graphId, 'connection_type:updated', {
+        revision: result.revision,
+        connectionType: result.connectionType,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -353,8 +586,17 @@ export function registerApiRoutes(
         request.params.graphId,
         request.params.typeId,
         options,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'connection_type:deleted', result);
+      realtime.broadcastToGraph(request.params.graphId, 'connection_type:deleted', {
+        revision: result.revision,
+        typeId: result.typeId,
+        reassignedToTypeId: result.reassignedToTypeId,
+        deletedConnectionIds: result.deletedConnectionIds,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -370,8 +612,18 @@ export function registerApiRoutes(
         'editor',
       );
       const input = createConnectionSchema.parse(request.body);
-      const result = await graphService.createConnection(request.params.graphId, input);
-      realtime.broadcastToGraph(request.params.graphId, 'connection:created', result);
+      const result = await graphService.createConnection(
+        request.params.graphId,
+        input,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'connection:created', {
+        revision: result.revision,
+        connection: result.connection,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return reply.status(201).send(result);
     },
   );
@@ -389,8 +641,15 @@ export function registerApiRoutes(
         request.params.graphId,
         request.params.connectionId,
         patch,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'connection:updated', result);
+      realtime.broadcastToGraph(request.params.graphId, 'connection:updated', {
+        revision: result.revision,
+        connection: result.connection,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -406,8 +665,15 @@ export function registerApiRoutes(
       const result = await graphService.deleteConnection(
         request.params.graphId,
         request.params.connectionId,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'connection:deleted', result);
+      realtime.broadcastToGraph(request.params.graphId, 'connection:deleted', {
+        revision: result.revision,
+        connectionId: result.connectionId,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -423,8 +689,18 @@ export function registerApiRoutes(
         'editor',
       );
       const input = createPersonPropertyDefSchema.parse(request.body);
-      const result = await graphService.createPersonPropertyDef(request.params.graphId, input);
-      realtime.broadcastToGraph(request.params.graphId, 'person_property_def:created', result);
+      const result = await graphService.createPersonPropertyDef(
+        request.params.graphId,
+        input,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'person_property_def:created', {
+        revision: result.revision,
+        def: result.def,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return reply.status(201).send(result);
     },
   );
@@ -442,8 +718,15 @@ export function registerApiRoutes(
         request.params.graphId,
         request.params.defId,
         patch,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'person_property_def:updated', result);
+      realtime.broadcastToGraph(request.params.graphId, 'person_property_def:updated', {
+        revision: result.revision,
+        def: result.def,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );
@@ -459,8 +742,15 @@ export function registerApiRoutes(
       const result = await graphService.deletePersonPropertyDef(
         request.params.graphId,
         request.params.defId,
+        getRequestActor(request),
       );
-      realtime.broadcastToGraph(request.params.graphId, 'person_property_def:deleted', result);
+      realtime.broadcastToGraph(request.params.graphId, 'person_property_def:deleted', {
+        revision: result.revision,
+        defId: result.defId,
+      });
+      realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
+        event: result.event,
+      });
       return result;
     },
   );

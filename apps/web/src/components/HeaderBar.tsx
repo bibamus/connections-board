@@ -7,6 +7,7 @@ import {
   Download,
   Eye,
   Filter,
+  History,
   Moon,
   MoreHorizontal,
   PanelRight,
@@ -24,6 +25,7 @@ import {
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { useAnalyticsStore } from '../store/analyticsStore.js';
+import { useHistoryStore } from '../store/historyStore.js';
 import { useAuthStore } from '../store/authStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { COLLABORATOR_COLORS } from '../realtime/identity.js';
@@ -61,6 +63,10 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
   const setInspectorOpen = useGraphStore((s) => s.setInspectorOpen);
   const analyticsOpen = useAnalyticsStore((s) => s.panelOpen);
   const toggleAnalytics = useAnalyticsStore((s) => s.togglePanel);
+  const historyOpen = useHistoryStore((s) => s.drawerOpen);
+  const previewRevision = useHistoryStore((s) => s.previewRevision);
+  const toggleHistory = useHistoryStore((s) => s.toggleDrawer);
+  const closeHistory = useHistoryStore((s) => s.closeDrawer);
   const openSchemaModal = useGraphStore((s) => s.openSchemaModal);
   const openShareModal = useGraphStore((s) => s.openShareModal);
   const pushToast = useGraphStore((s) => s.pushToast);
@@ -450,6 +456,18 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
 
         <button
           type="button"
+          className={`${ui.btn} ${ui.btnIcon} ${historyOpen || previewRevision !== null ? ui.btnActive : ''}`}
+          onClick={() => {
+            if (!historyOpen) setInspectorOpen(false);
+            toggleHistory(graph.id);
+          }}
+          title="Toggle Version History & Snapshots"
+        >
+          <History size={15} />
+        </button>
+
+        <button
+          type="button"
           className={`${ui.btn} ${ui.btnIcon} ${analyticsOpen ? ui.btnActive : ''}`}
           onClick={toggleAnalytics}
           title="Toggle Graph Analytics Panel"
@@ -460,7 +478,10 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
         <button
           type="button"
           className={`${ui.btn} ${ui.btnIcon} ${inspectorOpen ? ui.btnActive : ''}`}
-          onClick={() => setInspectorOpen(!inspectorOpen)}
+          onClick={() => {
+            if (!inspectorOpen) closeHistory();
+            setInspectorOpen(!inspectorOpen);
+          }}
           title="Toggle Inspector Panel"
         >
           <PanelRight size={15} />

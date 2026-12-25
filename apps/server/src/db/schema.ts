@@ -13,7 +13,10 @@ import {
 } from 'drizzle-orm/pg-core';
 import type {
   ConnectionDirection,
+  GraphEventPayload,
+  GraphEventType,
   GraphRole,
+  GraphSnapshotData,
   InviteRole,
   LineStyle,
   LinkAccess,
@@ -252,4 +255,46 @@ export const connections = pgTable(
     index('connections_target_idx').on(table.targetPersonId),
     index('connections_type_idx').on(table.typeId),
   ],
+);
+
+export const graphEvents = pgTable(
+  'graph_events',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    graphId: uuid('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    revision: bigint('revision', { mode: 'number' }).notNull(),
+    actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorName: text('actor_name').notNull().default('Anonymous'),
+    actorColor: text('actor_color').notNull().default('#6366f1'),
+    clientId: text('client_id').notNull().default(''),
+    eventType: text('event_type').$type<GraphEventType>().notNull(),
+    summary: text('summary').notNull(),
+    forwardPayload: jsonb('forward_payload').$type<GraphEventPayload>().notNull(),
+    inversePayload: jsonb('inverse_payload').$type<GraphEventPayload>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('graph_events_graph_revision_idx').on(table.graphId, table.revision),
+    index('graph_events_graph_created_idx').on(table.graphId, table.createdAt),
+  ],
+);
+
+export const graphSnapshots = pgTable(
+  'graph_snapshots',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    graphId: uuid('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    revision: bigint('revision', { mode: 'number' }).notNull(),
+    label: text('label'),
+    description: text('description').notNull().default(''),
+    isAutomatic: boolean('is_automatic').notNull().default(false),
+    snapshotData: jsonb('snapshot_data').$type<GraphSnapshotData>().notNull(),
+    createdByName: text('created_by_name').notNull().default('System'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('graph_snapshots_graph_revision_idx').on(table.graphId, table.revision)],
 );

@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-02` |
-| **Status** | `Planned` |
+| **Status** | `Done` |
 | **Priority** | `P0 — Critical` |
 | **Effort** | `L` |
 | **Milestone** | `M1 — Multi-User Foundations` |
@@ -112,27 +112,27 @@ Additions to `apps/server/src/db/schema.ts`:
 ## 6. Implementation Checklist
 
 ### Shared & Database
-- [ ] Define `GraphEventEntry`, `GraphSnapshotSummary`, `GraphDiff` types & Zod schemas in `packages/shared`.
-- [ ] Add `graph_events` and `graph_snapshots` tables to `apps/server/src/db/schema.ts`.
-- [ ] Create deterministic `applyEventToSnapshot` and `computeGraphDiff` utilities in `packages/shared` (reusable on server and client).
+- [x] Define `GraphEventEntry`, `GraphSnapshotSummary`, `GraphDiff` types & Zod schemas in `packages/shared`.
+- [x] Add `graph_events` and `graph_snapshots` tables to `apps/server/src/db/schema.ts`.
+- [x] Create deterministic `applyEventToSnapshot` and `computeGraphDiff` utilities in `packages/shared` (reusable on server and client).
 
 ### Backend
-- [ ] Instrument every mutating method in `GraphService` to emit atomic `graph_events` rows (with accurate `forwardPayload` & `inversePayload`, including cascading connection deletes when deleting a person or type).
-- [ ] Auto-save keyframe rows in `graph_snapshots` every 50 revisions so historical reconstruction stays fast (`O(<=50)` replay).
-- [ ] Implement `HistoryService`: list events, reconstruct revision, compute diff, create/manage named snapshots, restore revision, branch graph.
-- [ ] Implement server-authoritative `undo` / `redo` conflict-safe inverse execution (e.g., skip or warn cleanly if target entity was deleted by another user).
-- [ ] Add REST endpoints and Socket.IO handlers.
+- [x] Instrument every mutating method in `GraphService` to emit atomic `graph_events` rows (with accurate `forwardPayload` & `inversePayload`, including cascading connection deletes when deleting a person or type).
+- [x] Auto-save keyframe rows in `graph_snapshots` every 50 revisions so historical reconstruction stays fast (`O(<=50)` replay).
+- [x] Implement `HistoryService`: list events, reconstruct revision, compute diff, create/manage named snapshots, restore revision, branch graph.
+- [x] Implement server-authoritative `undo` / `redo` conflict-safe inverse execution (e.g., skip or warn cleanly if target entity was deleted by another user).
+- [x] Add REST endpoints and Socket.IO handlers.
 
 ### Frontend
-- [ ] Build `historyStore` with local undo/redo stacks and preview state.
-- [ ] Wire `Cmd/Ctrl+Z` and `Cmd/Ctrl+Shift+Z` shortcuts + Undo/Redo toolbar buttons.
-- [ ] Build `HistoryDrawer` with timeline grouping, named snapshot creation, preview trigger, diff toggle, Restore, and Branch actions.
-- [ ] Add diff visualization layer to `GraphCanvas` (ghost deleted nodes/edges, color-coded halos, preview mode top banner).
+- [x] Build `historyStore` with local undo/redo stacks and preview state.
+- [x] Wire `Cmd/Ctrl+Z` and `Cmd/Ctrl+Shift+Z` shortcuts + Undo/Redo toolbar buttons.
+- [x] Build `HistoryDrawer` with timeline grouping, named snapshot creation, preview trigger, diff toggle, Restore, and Branch actions.
+- [x] Add diff visualization layer to `GraphCanvas` (ghost deleted nodes/edges, color-coded halos, preview mode top banner).
 
 ### Testing & Verification
-- [ ] Unit tests for `computeGraphDiff` and inverse payloads for every mutation type (person delete + cascade restore, connection type delete + reassign restore, batch positions).
-- [ ] Integration tests verifying revision reconstruction matches exact state at revisions 1..100 across keyframe boundaries.
-- [ ] Collaborative test: User A edits Person 1, User B edits Person 2, User A presses Undo → Person 1 reverts while Person 2's edit by User B remains intact.
+- [x] Unit tests for `computeGraphDiff` and inverse payloads for every mutation type (person delete + cascade restore, connection type delete + reassign restore, batch positions).
+- [x] Integration tests verifying revision reconstruction matches exact state at revisions 1..100 across keyframe boundaries.
+- [x] Collaborative test: User A edits Person 1, User B edits Person 2, User A presses Undo → Person 1 reverts while Person 2's edit by User B remains intact.
 
 ---
 

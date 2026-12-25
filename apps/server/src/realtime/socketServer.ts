@@ -16,6 +16,7 @@ import {
   createPersonPropertyDefSchema,
   createPersonSchema,
   deleteConnectionTypeOptionsSchema,
+  historyUndoRedoSchema,
   updateConnectionSchema,
   updateConnectionTypeSchema,
   updateGraphSchema,
@@ -23,6 +24,8 @@ import {
   updatePersonSchema,
 } from '@connections/shared';
 import type { GraphService } from '../services/graphService.js';
+import type { HistoryService, UndoRedoBroadcast } from '../services/historyService.js';
+import type { MutationActor } from '../services/eventRecorder.js';
 import {
   type AuthService,
   SESSION_COOKIE_NAME,
@@ -81,6 +84,7 @@ export class RealtimeGateway {
   constructor(
     httpServer: HttpServer,
     private readonly graphService: GraphService,
+    private readonly historyService: HistoryService,
     private readonly authService: AuthService,
     private readonly permissionService: PermissionService,
     clientOrigin: string,
@@ -139,6 +143,59 @@ export class RealtimeGateway {
         // ignore disconnected socket
       }
     }
+  }
+
+  async broadcastRestoredSnapshot(
+    graphId: string,
+    snapshot: GraphSnapshot,
+    restoredFromRevision: number,
+    actorName: string,
+  ): Promise<void> {
+    const sockets = await this.io.in(roomName(graphId)).fetchSockets();
+    for (const s of sockets) {
+      try {
+        const { role } = await this.permissionService.resolveRole(graphId, s.data.user?.id ?? null);
+        if (role) {
+          s.emit('graph:restored', {
+            snapshot: { ...snapshot, currentUserRole: role },
+            restoredFromRevision,
+            actorName,
+          });
+        }
+      } catch {
+        // ignore disconnected socket
+      }
+    }
+  }
+
+  private async emitUndoRedoBroadcasts(
+    graphId: string,
+    broadcasts: UndoRedoBroadcast[],
+  ): Promise<void> {
+    for (const b of broadcasts) {
+      if (b.event === 'graph:restored') {
+        await this.broadcastRestoredSnapshot(
+          graphId,
+          b.payload.snapshot,
+          b.payload.restoredFromRevision,
+          b.payload.actorName,
+        );
+      } else {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        this.io.to(roomName(graphId)).emit(b.event, b.payload as any);
+      }
+    }
+  }
+
+  private getSocketActor(socket: TypedServerSocket, graphId: string): MutationActor {
+    const presence = this.roomPresence.get(graphId)?.get(socket.id);
+    const user = socket.data.user;
+    return {
+      userId: user?.id ?? null,
+      name: user?.displayName ?? presence?.name ?? 'Guest',
+      color: user?.color ?? presence?.color ?? '#6366f1',
+      clientId: presence?.clientId ?? socket.id,
+    };
   }
 
   async notifyUserAccessChanged(graphId: string, targetUserId: string): Promise<void> {
@@ -344,12 +401,20 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = updateGraphSchema.parse(patch);
-          const result = await this.graphService.updateGraph(graphId, validated);
-          this.io.to(roomName(graphId)).emit('graph:updated', result);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.updateGraph(graphId, validated, actor);
+          this.io.to(roomName(graphId)).emit('graph:updated', {
+            revision: result.revision,
+            name: result.name,
+            description: result.description,
+            updatedAt: result.updatedAt,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
           ack({
             ok: true,
             revision: result.revision,
             data: { name: result.name, description: result.description, updatedAt: result.updatedAt },
+            event: result.event,
           });
         } catch (err) {
           ack(formatError(err));
@@ -360,9 +425,14 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = createPersonSchema.parse(data);
-          const result = await this.graphService.createPerson(graphId, validated);
-          this.io.to(roomName(graphId)).emit('person:created', result);
-          ack({ ok: true, revision: result.revision, data: result.person });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.createPerson(graphId, validated, actor);
+          this.io.to(roomName(graphId)).emit('person:created', {
+            revision: result.revision,
+            person: result.person,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({ ok: true, revision: result.revision, data: result.person, event: result.event });
         } catch (err) {
           ack(formatError(err));
         }
@@ -372,9 +442,14 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = updatePersonSchema.parse(patch);
-          const result = await this.graphService.updatePerson(graphId, personId, validated);
-          this.io.to(roomName(graphId)).emit('person:updated', result);
-          ack({ ok: true, revision: result.revision, data: result.person });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.updatePerson(graphId, personId, validated, actor);
+          this.io.to(roomName(graphId)).emit('person:updated', {
+            revision: result.revision,
+            person: result.person,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({ ok: true, revision: result.revision, data: result.person, event: result.event });
         } catch (err) {
           ack(formatError(err));
         }
@@ -383,12 +458,19 @@ export class RealtimeGateway {
       socket.on('person:delete', async ({ graphId, personId }, ack) => {
         try {
           await this.requireEditor(socket, graphId);
-          const result = await this.graphService.deletePerson(graphId, personId);
-          this.io.to(roomName(graphId)).emit('person:deleted', result);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.deletePerson(graphId, personId, actor);
+          this.io.to(roomName(graphId)).emit('person:deleted', {
+            revision: result.revision,
+            personId: result.personId,
+            deletedConnectionIds: result.deletedConnectionIds,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
           ack({
             ok: true,
             revision: result.revision,
             data: { personId: result.personId, deletedConnectionIds: result.deletedConnectionIds },
+            event: result.event,
           });
         } catch (err) {
           ack(formatError(err));
@@ -399,9 +481,23 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = batchPositionsSchema.parse({ positions });
-          const result = await this.graphService.commitNodePositions(graphId, validated.positions);
-          this.io.to(roomName(graphId)).emit('nodes:positions_committed', result);
-          ack({ ok: true, revision: result.revision, data: { positions: result.positions } });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.commitNodePositions(
+            graphId,
+            validated.positions,
+            actor,
+          );
+          this.io.to(roomName(graphId)).emit('nodes:positions_committed', {
+            revision: result.revision,
+            positions: result.positions,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: { positions: result.positions },
+            event: result.event,
+          });
         } catch (err) {
           ack(formatError(err));
         }
@@ -411,9 +507,14 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = createConnectionSchema.parse(data);
-          const result = await this.graphService.createConnection(graphId, validated);
-          this.io.to(roomName(graphId)).emit('connection:created', result);
-          ack({ ok: true, revision: result.revision, data: result.connection });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.createConnection(graphId, validated, actor);
+          this.io.to(roomName(graphId)).emit('connection:created', {
+            revision: result.revision,
+            connection: result.connection,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({ ok: true, revision: result.revision, data: result.connection, event: result.event });
         } catch (err) {
           ack(formatError(err));
         }
@@ -423,9 +524,19 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = updateConnectionSchema.parse(patch);
-          const result = await this.graphService.updateConnection(graphId, connectionId, validated);
-          this.io.to(roomName(graphId)).emit('connection:updated', result);
-          ack({ ok: true, revision: result.revision, data: result.connection });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.updateConnection(
+            graphId,
+            connectionId,
+            validated,
+            actor,
+          );
+          this.io.to(roomName(graphId)).emit('connection:updated', {
+            revision: result.revision,
+            connection: result.connection,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({ ok: true, revision: result.revision, data: result.connection, event: result.event });
         } catch (err) {
           ack(formatError(err));
         }
@@ -434,9 +545,19 @@ export class RealtimeGateway {
       socket.on('connection:delete', async ({ graphId, connectionId }, ack) => {
         try {
           await this.requireEditor(socket, graphId);
-          const result = await this.graphService.deleteConnection(graphId, connectionId);
-          this.io.to(roomName(graphId)).emit('connection:deleted', result);
-          ack({ ok: true, revision: result.revision, data: { connectionId: result.connectionId } });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.deleteConnection(graphId, connectionId, actor);
+          this.io.to(roomName(graphId)).emit('connection:deleted', {
+            revision: result.revision,
+            connectionId: result.connectionId,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: { connectionId: result.connectionId },
+            event: result.event,
+          });
         } catch (err) {
           ack(formatError(err));
         }
@@ -446,9 +567,19 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = createConnectionTypeSchema.parse(data);
-          const result = await this.graphService.createConnectionType(graphId, validated);
-          this.io.to(roomName(graphId)).emit('connection_type:created', result);
-          ack({ ok: true, revision: result.revision, data: result.connectionType });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.createConnectionType(graphId, validated, actor);
+          this.io.to(roomName(graphId)).emit('connection_type:created', {
+            revision: result.revision,
+            connectionType: result.connectionType,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: result.connectionType,
+            event: result.event,
+          });
         } catch (err) {
           ack(formatError(err));
         }
@@ -458,9 +589,24 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = updateConnectionTypeSchema.parse(patch);
-          const result = await this.graphService.updateConnectionType(graphId, typeId, validated);
-          this.io.to(roomName(graphId)).emit('connection_type:updated', result);
-          ack({ ok: true, revision: result.revision, data: result.connectionType });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.updateConnectionType(
+            graphId,
+            typeId,
+            validated,
+            actor,
+          );
+          this.io.to(roomName(graphId)).emit('connection_type:updated', {
+            revision: result.revision,
+            connectionType: result.connectionType,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: result.connectionType,
+            event: result.event,
+          });
         } catch (err) {
           ack(formatError(err));
         }
@@ -470,8 +616,20 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = deleteConnectionTypeOptionsSchema.parse(options ?? {});
-          const result = await this.graphService.deleteConnectionType(graphId, typeId, validated);
-          this.io.to(roomName(graphId)).emit('connection_type:deleted', result);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.deleteConnectionType(
+            graphId,
+            typeId,
+            validated,
+            actor,
+          );
+          this.io.to(roomName(graphId)).emit('connection_type:deleted', {
+            revision: result.revision,
+            typeId: result.typeId,
+            reassignedToTypeId: result.reassignedToTypeId,
+            deletedConnectionIds: result.deletedConnectionIds,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
           ack({
             ok: true,
             revision: result.revision,
@@ -480,6 +638,7 @@ export class RealtimeGateway {
               reassignedToTypeId: result.reassignedToTypeId,
               deletedConnectionIds: result.deletedConnectionIds,
             },
+            event: result.event,
           });
         } catch (err) {
           ack(formatError(err));
@@ -490,9 +649,14 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = createPersonPropertyDefSchema.parse(data);
-          const result = await this.graphService.createPersonPropertyDef(graphId, validated);
-          this.io.to(roomName(graphId)).emit('person_property_def:created', result);
-          ack({ ok: true, revision: result.revision, data: result.def });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.createPersonPropertyDef(graphId, validated, actor);
+          this.io.to(roomName(graphId)).emit('person_property_def:created', {
+            revision: result.revision,
+            def: result.def,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({ ok: true, revision: result.revision, data: result.def, event: result.event });
         } catch (err) {
           ack(formatError(err));
         }
@@ -502,9 +666,19 @@ export class RealtimeGateway {
         try {
           await this.requireEditor(socket, graphId);
           const validated = updatePersonPropertyDefSchema.parse(patch);
-          const result = await this.graphService.updatePersonPropertyDef(graphId, defId, validated);
-          this.io.to(roomName(graphId)).emit('person_property_def:updated', result);
-          ack({ ok: true, revision: result.revision, data: result.def });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.updatePersonPropertyDef(
+            graphId,
+            defId,
+            validated,
+            actor,
+          );
+          this.io.to(roomName(graphId)).emit('person_property_def:updated', {
+            revision: result.revision,
+            def: result.def,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({ ok: true, revision: result.revision, data: result.def, event: result.event });
         } catch (err) {
           ack(formatError(err));
         }
@@ -513,9 +687,69 @@ export class RealtimeGateway {
       socket.on('person_property_def:delete', async ({ graphId, defId }, ack) => {
         try {
           await this.requireEditor(socket, graphId);
-          const result = await this.graphService.deletePersonPropertyDef(graphId, defId);
-          this.io.to(roomName(graphId)).emit('person_property_def:deleted', result);
-          ack({ ok: true, revision: result.revision, data: { defId: result.defId } });
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.graphService.deletePersonPropertyDef(graphId, defId, actor);
+          this.io.to(roomName(graphId)).emit('person_property_def:deleted', {
+            revision: result.revision,
+            defId: result.defId,
+          });
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: { defId: result.defId },
+            event: result.event,
+          });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      // ==================== Collaborative Undo / Redo ====================
+
+      socket.on('history:undo', async (payload, ack) => {
+        try {
+          const { graphId, eventId } = historyUndoRedoSchema.parse(payload);
+          await this.requireEditor(socket, graphId);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.historyService.executeUndo(graphId, eventId, actor);
+          await this.emitUndoRedoBroadcasts(graphId, result.broadcasts);
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: {
+              targetEventId: eventId,
+              newEventId: result.event.id,
+              summary: result.event.summary,
+              warning: result.warning,
+            },
+            event: result.event,
+          });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      socket.on('history:redo', async (payload, ack) => {
+        try {
+          const { graphId, eventId } = historyUndoRedoSchema.parse(payload);
+          await this.requireEditor(socket, graphId);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.historyService.executeRedo(graphId, eventId, actor);
+          await this.emitUndoRedoBroadcasts(graphId, result.broadcasts);
+          this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
+          ack({
+            ok: true,
+            revision: result.revision,
+            data: {
+              targetEventId: eventId,
+              newEventId: result.event.id,
+              summary: result.event.summary,
+              warning: result.warning,
+            },
+            event: result.event,
+          });
         } catch (err) {
           ack(formatError(err));
         }

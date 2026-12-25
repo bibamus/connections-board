@@ -14,6 +14,7 @@ import type {
   PersonPropertyDef,
   ServerToClientEvents,
   SocketAck,
+  UndoRedoAckData,
   UpdateConnectionInput,
   UpdateConnectionTypeInput,
   UpdateGraphInput,
@@ -21,6 +22,7 @@ import type {
   UpdatePersonPropertyDefInput,
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
+import { useHistoryStore } from '../store/historyStore.js';
 
 type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -68,7 +70,20 @@ class RealtimeClient {
     });
     socket.on('graph:imported', ({ snapshot }) => {
       useGraphStore.getState().setSnapshot(snapshot);
+      useHistoryStore.getState().exitPreview();
       useGraphStore.getState().pushToast('info', 'Graph data updated from import');
+    });
+
+    socket.on('graph:restored', ({ snapshot, restoredFromRevision, actorName }) => {
+      useGraphStore.getState().setSnapshot(snapshot);
+      useHistoryStore.getState().exitPreview();
+      useGraphStore
+        .getState()
+        .pushToast('info', `${actorName} restored revision #${restoredFromRevision}`);
+    });
+
+    socket.on('history:event_recorded', ({ event }) => {
+      useHistoryStore.getState().prependLiveEvent(event);
     });
 
     socket.on('access:role_changed', ({ graphId, role, linkAccess, reason }) => {
@@ -235,6 +250,7 @@ class RealtimeClient {
 
   private async emitWithAck<T>(
     executor: (socket: TypedClientSocket, graphId: string, resolve: (ack: SocketAck<T>) => void) => void,
+    options?: { recordForUndo?: boolean },
   ): Promise<T | null> {
     const graphId = this.activeGraphId;
     if (!graphId) return null;
@@ -249,7 +265,74 @@ class RealtimeClient {
       useGraphStore.getState().pushToast('error', msg);
       return null;
     }
+    if ((options?.recordForUndo ?? true) && ack.event) {
+      useHistoryStore.getState().recordLocalEvent(ack.event);
+    }
     return ack.data;
+  }
+
+  async undo(): Promise<boolean> {
+    const graphId = this.activeGraphId;
+    const history = useHistoryStore.getState();
+    if (!graphId || history.undoRedoBusy || history.previewRevision !== null) return false;
+    const entry = history.undoStack[history.undoStack.length - 1];
+    if (!entry) return false;
+
+    history.setUndoRedoBusy(true);
+    try {
+      const socket = this.ensureSocket();
+      let lastWarning: string | undefined;
+      for (const eventId of [...entry.eventIds].reverse()) {
+        const ack = await new Promise<SocketAck<UndoRedoAckData>>((resolve) => {
+          socket.emit('history:undo', { graphId, eventId }, resolve);
+        });
+        if (!ack.ok) {
+          useHistoryStore.getState().dropTopUndo();
+          useGraphStore.getState().pushToast('error', ack.error);
+          return false;
+        }
+        if (ack.data.warning) lastWarning = ack.data.warning;
+      }
+      useHistoryStore.getState().commitUndoEntry(entry, true);
+      useGraphStore
+        .getState()
+        .pushToast('info', lastWarning ?? `Undid: ${entry.label}`);
+      return true;
+    } finally {
+      useHistoryStore.getState().setUndoRedoBusy(false);
+    }
+  }
+
+  async redo(): Promise<boolean> {
+    const graphId = this.activeGraphId;
+    const history = useHistoryStore.getState();
+    if (!graphId || history.undoRedoBusy || history.previewRevision !== null) return false;
+    const entry = history.redoStack[history.redoStack.length - 1];
+    if (!entry) return false;
+
+    history.setUndoRedoBusy(true);
+    try {
+      const socket = this.ensureSocket();
+      let lastWarning: string | undefined;
+      for (const eventId of entry.eventIds) {
+        const ack = await new Promise<SocketAck<UndoRedoAckData>>((resolve) => {
+          socket.emit('history:redo', { graphId, eventId }, resolve);
+        });
+        if (!ack.ok) {
+          useHistoryStore.getState().dropTopRedo();
+          useGraphStore.getState().pushToast('error', ack.error);
+          return false;
+        }
+        if (ack.data.warning) lastWarning = ack.data.warning;
+      }
+      useHistoryStore.getState().commitRedoEntry(entry, true);
+      useGraphStore
+        .getState()
+        .pushToast('info', lastWarning ?? `Redid: ${entry.label}`);
+      return true;
+    } finally {
+      useHistoryStore.getState().setUndoRedoBusy(false);
+    }
   }
 
   async updateGraph(patch: UpdateGraphInput) {

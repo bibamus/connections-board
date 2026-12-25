@@ -8,10 +8,12 @@ import {
   LayoutGrid,
   Maximize2,
   MousePointer2,
+  Redo2,
   RotateCcw,
   Route,
   Sliders,
   Sparkles,
+  Undo2,
   UserPlus,
   ZoomIn,
   ZoomOut,
@@ -19,6 +21,7 @@ import {
 import { type LayoutMode, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { useAnalyticsStore } from '../store/analyticsStore.js';
+import { useHistoryStore } from '../store/historyStore.js';
 import { detectCommunitiesLouvain } from '../engine/analytics/index.js';
 import { computeAutoLayout, type ClusterBadge } from '../engine/layouts/index.js';
 import { realtimeClient } from '../realtime/socketClient.js';
@@ -72,11 +75,19 @@ export function CanvasToolbar({
   const openAnalytics = useAnalyticsStore((s) => s.openPanel);
   const toggleAnalytics = useAnalyticsStore((s) => s.togglePanel);
 
+  const undoStack = useHistoryStore((s) => s.undoStack);
+  const redoStack = useHistoryStore((s) => s.redoStack);
+  const undoRedoBusy = useHistoryStore((s) => s.undoRedoBusy);
+  const previewRevision = useHistoryStore((s) => s.previewRevision);
+
   const [sorting, setSorting] = useState(false);
 
   if (!graph) return null;
 
-  const editable = canEditGraph(graph.currentUserRole);
+  const isPreview = previewRevision !== null;
+  const editable = canEditGraph(graph.currentUserRole) && !isPreview;
+  const topUndo = undoStack[undoStack.length - 1];
+  const topRedo = redoStack[redoStack.length - 1];
 
   const runAutoSort = async (modeOverride?: LayoutMode) => {
     if (graph.people.length === 0) return;
@@ -160,6 +171,33 @@ export function CanvasToolbar({
             title="Drag between people to connect (3)"
           >
             <GitBranch size={15} /> Connect
+          </button>
+
+          <div className={styles.sep} />
+
+          <button
+            type="button"
+            className={`${ui.btn} ${ui.btnIcon}`}
+            disabled={!topUndo || undoRedoBusy}
+            onClick={() => void realtimeClient.undo()}
+            title={topUndo ? `Undo: ${topUndo.label} (Ctrl/Cmd+Z)` : 'Nothing to undo (Ctrl/Cmd+Z)'}
+            aria-label="Undo"
+          >
+            <Undo2 size={15} />
+          </button>
+          <button
+            type="button"
+            className={`${ui.btn} ${ui.btnIcon}`}
+            disabled={!topRedo || undoRedoBusy}
+            onClick={() => void realtimeClient.redo()}
+            title={
+              topRedo
+                ? `Redo: ${topRedo.label} (Ctrl/Cmd+Shift+Z)`
+                : 'Nothing to redo (Ctrl/Cmd+Shift+Z)'
+            }
+            aria-label="Redo"
+          >
+            <Redo2 size={15} />
           </button>
         </>
       )}

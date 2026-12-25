@@ -1,14 +1,17 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, or, sql } from 'drizzle-orm';
 import {
   type Connection,
+  type ConnectionFieldPatch,
   type ConnectionType,
+  type ConnectionTypeFieldPatch,
   type CreateConnectionInput,
   type CreateConnectionTypeInput,
   type CreateGraphInput,
   type CreatePersonInput,
   type CreatePersonPropertyDefInput,
   type DeleteConnectionTypeOptions,
+  type GraphEventEntry,
   type GraphRole,
   type GraphSnapshot,
   type GraphSummary,
@@ -16,7 +19,9 @@ import {
   type LinkAccess,
   type NodePositionUpdate,
   type Person,
+  type PersonFieldPatch,
   type PersonPropertyDef,
+  type PersonPropertyDefFieldPatch,
   type PropertyBag,
   type UpdateConnectionInput,
   type UpdateConnectionTypeInput,
@@ -24,6 +29,8 @@ import {
   type UpdatePersonInput,
   type UpdatePersonPropertyDefInput,
   GRAPH_ROLE_RANK,
+  computePropertyDeltas,
+  extractSnapshotData,
   validatePropertiesAgainstSchema,
 } from '@connections/shared';
 import type { AppDatabase } from '../db/index.js';
@@ -38,6 +45,14 @@ import {
 } from '../db/schema.js';
 import { seedGraphStarterTypesAndProps } from '../db/seed.js';
 import { AppError, isPgUniqueViolation } from './errors.js';
+import {
+  type MutationActor,
+  insertGraphEvent,
+  normalizeActor,
+  saveAutomaticKeyframe,
+  shouldSaveAutomaticKeyframe,
+  toIso,
+} from './eventRecorder.js';
 
 const AVATAR_PALETTE = [
   '#6366f1',
@@ -61,11 +76,11 @@ function slugify(name: string): string {
   return base || 'graph';
 }
 
-function toIso(d: Date | string): string {
-  return d instanceof Date ? d.toISOString() : new Date(d).toISOString();
+function stableJsonEqual(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
-function mapPerson(row: typeof people.$inferSelect): Person {
+export function mapPerson(row: typeof people.$inferSelect): Person {
   return {
     id: row.id,
     graphId: row.graphId,
@@ -83,7 +98,7 @@ function mapPerson(row: typeof people.$inferSelect): Person {
   };
 }
 
-function mapConnectionType(row: typeof connectionTypes.$inferSelect): ConnectionType {
+export function mapConnectionType(row: typeof connectionTypes.$inferSelect): ConnectionType {
   return {
     id: row.id,
     graphId: row.graphId,
@@ -98,7 +113,7 @@ function mapConnectionType(row: typeof connectionTypes.$inferSelect): Connection
   };
 }
 
-function mapConnection(row: typeof connections.$inferSelect): Connection {
+export function mapConnection(row: typeof connections.$inferSelect): Connection {
   return {
     id: row.id,
     graphId: row.graphId,
@@ -113,7 +128,7 @@ function mapConnection(row: typeof connections.$inferSelect): Connection {
   };
 }
 
-function mapPersonPropDef(row: typeof personPropertyDefs.$inferSelect): PersonPropertyDef {
+export function mapPersonPropDef(row: typeof personPropertyDefs.$inferSelect): PersonPropertyDef {
   return {
     id: row.id,
     graphId: row.graphId,
@@ -130,7 +145,7 @@ function mapPersonPropDef(row: typeof personPropertyDefs.$inferSelect): PersonPr
 export class GraphService {
   constructor(private readonly db: AppDatabase) {}
 
-  private async bumpRevision(graphId: string): Promise<number> {
+  async bumpRevision(graphId: string): Promise<number> {
     const [updated] = await this.db
       .update(graphs)
       .set({
@@ -144,6 +159,24 @@ export class GraphService {
       throw new AppError(404, 'Graph not found');
     }
     return Number(updated.revision);
+  }
+
+  private async maybeRecordKeyframe(
+    graphId: string,
+    revision: number,
+    actor?: MutationActor,
+    force = false,
+  ): Promise<void> {
+    if (!force && !shouldSaveAutomaticKeyframe(revision)) return;
+    const snap = await this.getGraphById(graphId, 'owner');
+    const normalized = normalizeActor(actor);
+    await saveAutomaticKeyframe(
+      this.db,
+      graphId,
+      revision,
+      extractSnapshotData(snap),
+      normalized.actorName,
+    );
   }
 
   private async ensureGraphExists(graphId: string): Promise<typeof graphs.$inferSelect> {
@@ -264,7 +297,7 @@ export class GraphService {
 
   async createGraph(
     input: CreateGraphInput,
-    options?: { ownerId?: string | null },
+    options?: { ownerId?: string | null; skipSeed?: boolean },
   ): Promise<GraphSnapshot> {
     let slug = input.slug ? slugify(input.slug) : slugify(input.name);
     const existingSlug = await this.db
@@ -305,8 +338,21 @@ export class GraphService {
       });
     }
 
-    await seedGraphStarterTypesAndProps(this.db, created.id, input.seedStarterData ?? true);
-    return this.getGraphById(created.id, 'owner');
+    if (!options?.skipSeed) {
+      await seedGraphStarterTypesAndProps(this.db, created.id, input.seedStarterData ?? true);
+    }
+
+    const snapshot = await this.getGraphById(created.id, 'owner');
+    if (!options?.skipSeed) {
+      await saveAutomaticKeyframe(
+        this.db,
+        created.id,
+        snapshot.revision,
+        extractSnapshotData(snapshot),
+        'System',
+      );
+    }
+    return snapshot;
   }
 
   async getGraphBySlug(slug: string, currentUserRole: GraphRole = 'owner'): Promise<GraphSnapshot> {
@@ -367,7 +413,14 @@ export class GraphService {
   async updateGraph(
     graphId: string,
     patch: UpdateGraphInput,
-  ): Promise<{ revision: number; name: string; description: string; updatedAt: string }> {
+    actor?: MutationActor,
+  ): Promise<{
+    revision: number;
+    name: string;
+    description: string;
+    updatedAt: string;
+    event: GraphEventEntry;
+  }> {
     const existing = await this.ensureGraphExists(graphId);
     const now = new Date();
     const [updated] = await this.db
@@ -384,11 +437,42 @@ export class GraphService {
 
     if (!updated) throw new AppError(404, 'Graph not found');
 
+    const revision = Number(updated.revision);
+    const updatedAtIso = toIso(updated.updatedAt);
+    const summary =
+      patch.name !== undefined && patch.name !== existing.name
+        ? `Renamed graph to "${updated.name}"`
+        : 'Updated graph details';
+
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'graph.update',
+      summary,
+      forwardPayload: {
+        op: 'graph.update',
+        name: updated.name,
+        description: updated.description,
+        workspaceId: updated.workspaceId,
+        updatedAt: updatedAtIso,
+      },
+      inversePayload: {
+        op: 'graph.update',
+        name: existing.name,
+        description: existing.description,
+        workspaceId: existing.workspaceId,
+        updatedAt: toIso(existing.updatedAt),
+      },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
     return {
-      revision: Number(updated.revision),
+      revision,
       name: updated.name,
       description: updated.description,
-      updatedAt: toIso(updated.updatedAt),
+      updatedAt: updatedAtIso,
+      event,
     };
   }
 
@@ -403,8 +487,22 @@ export class GraphService {
     return { graphId: deleted.id };
   }
 
-  async importGraph(graphId: string, payload: ImportGraphInput): Promise<GraphSnapshot> {
-    await this.ensureGraphExists(graphId);
+  async importGraph(
+    graphId: string,
+    payload: ImportGraphInput,
+    actor?: MutationActor,
+  ): Promise<GraphSnapshot> {
+    const { snapshot } = await this.importGraphWithEvent(graphId, payload, actor);
+    return snapshot;
+  }
+
+  async importGraphWithEvent(
+    graphId: string,
+    payload: ImportGraphInput,
+    actor?: MutationActor,
+  ): Promise<{ snapshot: GraphSnapshot; event: GraphEventEntry }> {
+    const beforeSnapshot = await this.getGraphById(graphId, 'owner');
+    const beforeData = extractSnapshotData(beforeSnapshot);
 
     // Clear existing entities for this graph
     await this.db.delete(connections).where(eq(connections.graphId, graphId));
@@ -494,8 +592,22 @@ export class GraphService {
       });
     }
 
-    await this.bumpRevision(graphId);
-    return this.getGraphById(graphId);
+    const revision = await this.bumpRevision(graphId);
+    const afterSnapshot = await this.getGraphById(graphId, 'owner');
+    const afterData = extractSnapshotData(afterSnapshot);
+
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'graph.import',
+      summary: `Imported JSON (${afterSnapshot.people.length} people, ${afterSnapshot.connections.length} connections)`,
+      forwardPayload: { op: 'graph.replace', snapshot: afterData },
+      inversePayload: { op: 'graph.replace', snapshot: beforeData },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor, true);
+
+    return { snapshot: afterSnapshot, event };
   }
 
   // ==================== People ====================
@@ -503,7 +615,8 @@ export class GraphService {
   async createPerson(
     graphId: string,
     input: CreatePersonInput,
-  ): Promise<{ revision: number; person: Person }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; person: Person; event: GraphEventEntry }> {
     await this.ensureGraphExists(graphId);
 
     const defs = await this.db
@@ -553,15 +666,28 @@ export class GraphService {
 
     if (!created) throw new AppError(500, 'Failed to create person');
 
+    const person = mapPerson(created);
     const revision = await this.bumpRevision(graphId);
-    return { revision, person: mapPerson(created) };
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'person.create',
+      summary: `Added person "${person.name}"`,
+      forwardPayload: { op: 'person.create', person },
+      inversePayload: { op: 'person.delete', personId: person.id, deletedConnectionIds: [] },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, person, event };
   }
 
   async updatePerson(
     graphId: string,
     personId: string,
     patch: UpdatePersonInput,
-  ): Promise<{ revision: number; person: Person }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; person: Person; event: GraphEventEntry }> {
     const [existing] = await this.db
       .select()
       .from(people)
@@ -569,6 +695,8 @@ export class GraphService {
     if (!existing) {
       throw new AppError(404, 'Person not found');
     }
+
+    const beforePerson = mapPerson(existing);
 
     let nextProperties: PropertyBag = existing.properties ?? {};
     if (patch.properties !== undefined) {
@@ -612,16 +740,94 @@ export class GraphService {
 
     if (!updated) throw new AppError(404, 'Person not found');
 
+    const afterPerson = mapPerson(updated);
+    const forwardPatch: PersonFieldPatch = { updatedAt: afterPerson.updatedAt };
+    const inversePatch: PersonFieldPatch = { updatedAt: beforePerson.updatedAt };
+
+    if (beforePerson.name !== afterPerson.name) {
+      forwardPatch.name = afterPerson.name;
+      inversePatch.name = beforePerson.name;
+    }
+    if (beforePerson.description !== afterPerson.description) {
+      forwardPatch.description = afterPerson.description;
+      inversePatch.description = beforePerson.description;
+    }
+    if (beforePerson.avatarColor !== afterPerson.avatarColor) {
+      forwardPatch.avatarColor = afterPerson.avatarColor;
+      inversePatch.avatarColor = beforePerson.avatarColor;
+    }
+    if (beforePerson.avatarUrl !== afterPerson.avatarUrl) {
+      forwardPatch.avatarUrl = afterPerson.avatarUrl;
+      inversePatch.avatarUrl = beforePerson.avatarUrl;
+    }
+    if (!stableJsonEqual(beforePerson.tags, afterPerson.tags)) {
+      forwardPatch.tags = afterPerson.tags;
+      inversePatch.tags = beforePerson.tags;
+    }
+    const propDelta = computePropertyDeltas(beforePerson.properties, afterPerson.properties);
+    if (propDelta.changed) {
+      forwardPatch.propertyChanges = propDelta.forward;
+      inversePatch.propertyChanges = propDelta.inverse;
+    }
+    if (beforePerson.x !== afterPerson.x) {
+      forwardPatch.x = afterPerson.x;
+      inversePatch.x = beforePerson.x;
+    }
+    if (beforePerson.y !== afterPerson.y) {
+      forwardPatch.y = afterPerson.y;
+      inversePatch.y = beforePerson.y;
+    }
+    if (beforePerson.pinned !== afterPerson.pinned) {
+      forwardPatch.pinned = afterPerson.pinned;
+      inversePatch.pinned = beforePerson.pinned;
+    }
+
+    let summary = `Updated "${afterPerson.name}"`;
+    if (forwardPatch.name && Object.keys(forwardPatch).length === 2) {
+      summary = `Renamed "${beforePerson.name}" to "${afterPerson.name}"`;
+    } else if (forwardPatch.pinned !== undefined && Object.keys(forwardPatch).length === 2) {
+      summary = forwardPatch.pinned
+        ? `Pinned "${afterPerson.name}"`
+        : `Unpinned "${afterPerson.name}"`;
+    } else if (forwardPatch.tags && Object.keys(forwardPatch).length === 2) {
+      summary = `Updated tags on "${afterPerson.name}"`;
+    }
+
     const revision = await this.bumpRevision(graphId);
-    return { revision, person: mapPerson(updated) };
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'person.update',
+      summary,
+      forwardPayload: { op: 'person.update', personId, patch: forwardPatch },
+      inversePayload: { op: 'person.update', personId, patch: inversePatch },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, person: afterPerson, event };
   }
 
   async deletePerson(
     graphId: string,
     personId: string,
-  ): Promise<{ revision: number; personId: string; deletedConnectionIds: string[] }> {
-    const related = await this.db
-      .select({ id: connections.id })
+    actor?: MutationActor,
+  ): Promise<{
+    revision: number;
+    personId: string;
+    deletedConnectionIds: string[];
+    event: GraphEventEntry;
+  }> {
+    const [existingRow] = await this.db
+      .select()
+      .from(people)
+      .where(and(eq(people.id, personId), eq(people.graphId, graphId)));
+    if (!existingRow) {
+      throw new AppError(404, 'Person not found');
+    }
+
+    const relatedRows = await this.db
+      .select()
       .from(connections)
       .where(
         and(
@@ -633,6 +839,10 @@ export class GraphService {
         ),
       );
 
+    const existingPerson = mapPerson(existingRow);
+    const relatedConnections = relatedRows.map(mapConnection);
+    const deletedConnectionIds = relatedConnections.map((c) => c.id);
+
     const [deleted] = await this.db
       .delete(people)
       .where(and(eq(people.id, personId), eq(people.graphId, graphId)))
@@ -643,22 +853,71 @@ export class GraphService {
     }
 
     const revision = await this.bumpRevision(graphId);
+    const summary =
+      deletedConnectionIds.length > 0
+        ? `Deleted person "${existingPerson.name}" and ${deletedConnectionIds.length} ${deletedConnectionIds.length === 1 ? 'connection' : 'connections'}`
+        : `Deleted person "${existingPerson.name}"`;
+
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'person.delete',
+      summary,
+      forwardPayload: {
+        op: 'person.delete',
+        personId: deleted.id,
+        deletedConnectionIds,
+      },
+      inversePayload: {
+        op: 'person.restore',
+        person: existingPerson,
+        connections: relatedConnections,
+      },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
     return {
       revision,
       personId: deleted.id,
-      deletedConnectionIds: related.map((r) => r.id),
+      deletedConnectionIds,
+      event,
     };
   }
 
   async commitNodePositions(
     graphId: string,
     positions: NodePositionUpdate[],
-  ): Promise<{ revision: number; positions: NodePositionUpdate[] }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; positions: NodePositionUpdate[]; event: GraphEventEntry }> {
     await this.ensureGraphExists(graphId);
     const now = new Date();
+    const nowIso = now.toISOString();
+
+    const targetIds = Array.from(new Set(positions.map((p) => p.id)));
+    const existingRows =
+      targetIds.length > 0
+        ? await this.db
+            .select({
+              id: people.id,
+              name: people.name,
+              x: people.x,
+              y: people.y,
+              pinned: people.pinned,
+              updatedAt: people.updatedAt,
+            })
+            .from(people)
+            .where(and(eq(people.graphId, graphId), inArray(people.id, targetIds)))
+        : [];
+    const existingMap = new Map(existingRows.map((r) => [r.id, r]));
+
     const committed: NodePositionUpdate[] = [];
+    const previousPositions: NodePositionUpdate[] = [];
 
     for (const pos of positions) {
+      const prev = existingMap.get(pos.id);
+      if (!prev) continue;
+
       const [updated] = await this.db
         .update(people)
         .set({
@@ -677,11 +936,38 @@ export class GraphService {
           y: updated.y,
           pinned: updated.pinned,
         });
+        previousPositions.push({
+          id: prev.id,
+          x: prev.x,
+          y: prev.y,
+          pinned: prev.pinned,
+        });
       }
     }
 
     const revision = await this.bumpRevision(graphId);
-    return { revision, positions: committed };
+    const prevUpdatedAt = existingRows[0] ? toIso(existingRows[0].updatedAt) : nowIso;
+    const summary =
+      committed.length === 1
+        ? `Moved "${existingMap.get(committed[0]!.id)?.name ?? 'person'}"`
+        : `Moved ${committed.length} people`;
+
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'nodes.positions',
+      summary,
+      forwardPayload: { op: 'nodes.positions', positions: committed, updatedAt: nowIso },
+      inversePayload: {
+        op: 'nodes.positions',
+        positions: previousPositions,
+        updatedAt: prevUpdatedAt,
+      },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, positions: committed, event };
   }
 
   // ==================== Connection Types ====================
@@ -689,7 +975,8 @@ export class GraphService {
   async createConnectionType(
     graphId: string,
     input: CreateConnectionTypeInput,
-  ): Promise<{ revision: number; connectionType: ConnectionType }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; connectionType: ConnectionType; event: GraphEventEntry }> {
     await this.ensureGraphExists(graphId);
     this.assertUniquePropertyKeys(input.propertySchema);
 
@@ -709,8 +996,24 @@ export class GraphService {
 
       if (!created) throw new AppError(500, 'Failed to create connection type');
 
+      const ct = mapConnectionType(created);
       const revision = await this.bumpRevision(graphId);
-      return { revision, connectionType: mapConnectionType(created) };
+      const event = await insertGraphEvent(this.db, {
+        graphId,
+        revision,
+        actor,
+        eventType: 'connection_type.create',
+        summary: `Created connection type "${ct.name}"`,
+        forwardPayload: { op: 'connection_type.create', connectionType: ct },
+        inversePayload: {
+          op: 'connection_type.delete',
+          typeId: ct.id,
+          deletedConnectionIds: [],
+        },
+      });
+      await this.maybeRecordKeyframe(graphId, revision, actor);
+
+      return { revision, connectionType: ct, event };
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new AppError(409, `Connection type "${input.name}" already exists in this graph`);
@@ -723,7 +1026,8 @@ export class GraphService {
     graphId: string,
     typeId: string,
     patch: UpdateConnectionTypeInput,
-  ): Promise<{ revision: number; connectionType: ConnectionType }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; connectionType: ConnectionType; event: GraphEventEntry }> {
     const [existing] = await this.db
       .select()
       .from(connectionTypes)
@@ -735,6 +1039,8 @@ export class GraphService {
     if (patch.propertySchema) {
       this.assertUniquePropertyKeys(patch.propertySchema);
     }
+
+    const beforeType = mapConnectionType(existing);
 
     try {
       const [updated] = await this.db
@@ -753,8 +1059,48 @@ export class GraphService {
 
       if (!updated) throw new AppError(404, 'Connection type not found');
 
+      const afterType = mapConnectionType(updated);
+      const forwardPatch: ConnectionTypeFieldPatch = { updatedAt: afterType.updatedAt };
+      const inversePatch: ConnectionTypeFieldPatch = { updatedAt: beforeType.updatedAt };
+
+      if (beforeType.name !== afterType.name) {
+        forwardPatch.name = afterType.name;
+        inversePatch.name = beforeType.name;
+      }
+      if (beforeType.description !== afterType.description) {
+        forwardPatch.description = afterType.description;
+        inversePatch.description = beforeType.description;
+      }
+      if (beforeType.color !== afterType.color) {
+        forwardPatch.color = afterType.color;
+        inversePatch.color = beforeType.color;
+      }
+      if (beforeType.lineStyle !== afterType.lineStyle) {
+        forwardPatch.lineStyle = afterType.lineStyle;
+        inversePatch.lineStyle = beforeType.lineStyle;
+      }
+      if (beforeType.defaultDirection !== afterType.defaultDirection) {
+        forwardPatch.defaultDirection = afterType.defaultDirection;
+        inversePatch.defaultDirection = beforeType.defaultDirection;
+      }
+      if (!stableJsonEqual(beforeType.propertySchema, afterType.propertySchema)) {
+        forwardPatch.propertySchema = afterType.propertySchema;
+        inversePatch.propertySchema = beforeType.propertySchema;
+      }
+
       const revision = await this.bumpRevision(graphId);
-      return { revision, connectionType: mapConnectionType(updated) };
+      const event = await insertGraphEvent(this.db, {
+        graphId,
+        revision,
+        actor,
+        eventType: 'connection_type.update',
+        summary: `Updated connection type "${afterType.name}"`,
+        forwardPayload: { op: 'connection_type.update', typeId, patch: forwardPatch },
+        inversePayload: { op: 'connection_type.update', typeId, patch: inversePatch },
+      });
+      await this.maybeRecordKeyframe(graphId, revision, actor);
+
+      return { revision, connectionType: afterType, event };
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new AppError(409, `Connection type "${patch.name}" already exists in this graph`);
@@ -767,11 +1113,13 @@ export class GraphService {
     graphId: string,
     typeId: string,
     options?: DeleteConnectionTypeOptions,
+    actor?: MutationActor,
   ): Promise<{
     revision: number;
     typeId: string;
     reassignedToTypeId?: string;
     deletedConnectionIds: string[];
+    event: GraphEventEntry;
   }> {
     const [existing] = await this.db
       .select()
@@ -781,15 +1129,19 @@ export class GraphService {
       throw new AppError(404, 'Connection type not found');
     }
 
-    const dependentConnections = await this.db
-      .select({ id: connections.id })
+    const existingType = mapConnectionType(existing);
+    const dependentRows = await this.db
+      .select()
       .from(connections)
       .where(and(eq(connections.graphId, graphId), eq(connections.typeId, typeId)));
+    const dependentMapped = dependentRows.map(mapConnection);
 
     let deletedConnectionIds: string[] = [];
+    let restoredConnections: Connection[] = [];
+    let reassignedConnectionIds: string[] = [];
     let reassignedToTypeId: string | undefined;
 
-    if (dependentConnections.length > 0) {
+    if (dependentMapped.length > 0) {
       if (options?.reassignToTypeId) {
         if (options.reassignToTypeId === typeId) {
           throw new AppError(400, 'Cannot reassign connections to the same type being deleted');
@@ -812,16 +1164,18 @@ export class GraphService {
           .set({ typeId: options.reassignToTypeId, updatedAt: new Date() })
           .where(and(eq(connections.graphId, graphId), eq(connections.typeId, typeId)));
         reassignedToTypeId = options.reassignToTypeId;
+        reassignedConnectionIds = dependentMapped.map((c) => c.id);
       } else if (options?.deleteConnections) {
         const removed = await this.db
           .delete(connections)
           .where(and(eq(connections.graphId, graphId), eq(connections.typeId, typeId)))
           .returning({ id: connections.id });
         deletedConnectionIds = removed.map((r) => r.id);
+        restoredConnections = dependentMapped;
       } else {
         throw new AppError(
           409,
-          `This type is used by ${dependentConnections.length} connection(s). Reassign them or delete them along with the type.`,
+          `This type is used by ${dependentMapped.length} connection(s). Reassign them or delete them along with the type.`,
         );
       }
     }
@@ -831,7 +1185,35 @@ export class GraphService {
       .where(and(eq(connectionTypes.id, typeId), eq(connectionTypes.graphId, graphId)));
 
     const revision = await this.bumpRevision(graphId);
-    return { revision, typeId, reassignedToTypeId, deletedConnectionIds };
+    let summary = `Deleted connection type "${existingType.name}"`;
+    if (reassignedConnectionIds.length > 0) {
+      summary += ` (reassigned ${reassignedConnectionIds.length} ${reassignedConnectionIds.length === 1 ? 'connection' : 'connections'})`;
+    } else if (deletedConnectionIds.length > 0) {
+      summary += ` and ${deletedConnectionIds.length} ${deletedConnectionIds.length === 1 ? 'connection' : 'connections'}`;
+    }
+
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'connection_type.delete',
+      summary,
+      forwardPayload: {
+        op: 'connection_type.delete',
+        typeId,
+        reassignedToTypeId,
+        deletedConnectionIds,
+      },
+      inversePayload: {
+        op: 'connection_type.restore',
+        connectionType: existingType,
+        restoredConnections,
+        reassignedConnectionIds,
+      },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, typeId, reassignedToTypeId, deletedConnectionIds, event };
   }
 
   private assertUniquePropertyKeys(defs: Array<{ key: string }>): void {
@@ -850,15 +1232,16 @@ export class GraphService {
   async createConnection(
     graphId: string,
     input: CreateConnectionInput,
-  ): Promise<{ revision: number; connection: Connection }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; connection: Connection; event: GraphEventEntry }> {
     await this.ensureGraphExists(graphId);
 
     const [source] = await this.db
-      .select({ id: people.id })
+      .select({ id: people.id, name: people.name })
       .from(people)
       .where(and(eq(people.id, input.sourcePersonId), eq(people.graphId, graphId)));
     const [target] = await this.db
-      .select({ id: people.id })
+      .select({ id: people.id, name: people.name })
       .from(people)
       .where(and(eq(people.id, input.targetPersonId), eq(people.graphId, graphId)));
     if (!source || !target) {
@@ -897,15 +1280,28 @@ export class GraphService {
 
     if (!created) throw new AppError(500, 'Failed to create connection');
 
+    const conn = mapConnection(created);
     const revision = await this.bumpRevision(graphId);
-    return { revision, connection: mapConnection(created) };
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'connection.create',
+      summary: `Connected "${source.name}" and "${target.name}" (${connType.name})`,
+      forwardPayload: { op: 'connection.create', connection: conn },
+      inversePayload: { op: 'connection.delete', connectionId: conn.id },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, connection: conn, event };
   }
 
   async updateConnection(
     graphId: string,
     connectionId: string,
     patch: UpdateConnectionInput,
-  ): Promise<{ revision: number; connection: Connection }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; connection: Connection; event: GraphEventEntry }> {
     const [existing] = await this.db
       .select()
       .from(connections)
@@ -914,6 +1310,7 @@ export class GraphService {
       throw new AppError(404, 'Connection not found');
     }
 
+    const beforeConn = mapConnection(existing);
     const nextSource = patch.sourcePersonId ?? existing.sourcePersonId;
     const nextTarget = patch.targetPersonId ?? existing.targetPersonId;
     if (nextSource === nextTarget) {
@@ -968,14 +1365,78 @@ export class GraphService {
 
     if (!updated) throw new AppError(404, 'Connection not found');
 
+    const afterConn = mapConnection(updated);
+    const forwardPatch: ConnectionFieldPatch = { updatedAt: afterConn.updatedAt };
+    const inversePatch: ConnectionFieldPatch = { updatedAt: beforeConn.updatedAt };
+
+    if (beforeConn.sourcePersonId !== afterConn.sourcePersonId) {
+      forwardPatch.sourcePersonId = afterConn.sourcePersonId;
+      inversePatch.sourcePersonId = beforeConn.sourcePersonId;
+    }
+    if (beforeConn.targetPersonId !== afterConn.targetPersonId) {
+      forwardPatch.targetPersonId = afterConn.targetPersonId;
+      inversePatch.targetPersonId = beforeConn.targetPersonId;
+    }
+    if (beforeConn.typeId !== afterConn.typeId) {
+      forwardPatch.typeId = afterConn.typeId;
+      inversePatch.typeId = beforeConn.typeId;
+    }
+    if (beforeConn.direction !== afterConn.direction) {
+      forwardPatch.direction = afterConn.direction;
+      inversePatch.direction = beforeConn.direction;
+    }
+    if (beforeConn.description !== afterConn.description) {
+      forwardPatch.description = afterConn.description;
+      inversePatch.description = beforeConn.description;
+    }
+    const propDelta = computePropertyDeltas(beforeConn.properties, afterConn.properties);
+    if (propDelta.changed) {
+      forwardPatch.propertyChanges = propDelta.forward;
+      inversePatch.propertyChanges = propDelta.inverse;
+    }
+
     const revision = await this.bumpRevision(graphId);
-    return { revision, connection: mapConnection(updated) };
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'connection.update',
+      summary: `Updated "${connType.name}" connection`,
+      forwardPayload: { op: 'connection.update', connectionId, patch: forwardPatch },
+      inversePayload: { op: 'connection.update', connectionId, patch: inversePatch },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, connection: afterConn, event };
   }
 
   async deleteConnection(
     graphId: string,
     connectionId: string,
-  ): Promise<{ revision: number; connectionId: string }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; connectionId: string; event: GraphEventEntry }> {
+    const [existing] = await this.db
+      .select()
+      .from(connections)
+      .where(and(eq(connections.id, connectionId), eq(connections.graphId, graphId)));
+    if (!existing) {
+      throw new AppError(404, 'Connection not found');
+    }
+
+    const existingConn = mapConnection(existing);
+    const endpointRows = await this.db
+      .select({ id: people.id, name: people.name })
+      .from(people)
+      .where(
+        and(
+          eq(people.graphId, graphId),
+          inArray(people.id, [existing.sourcePersonId, existing.targetPersonId]),
+        ),
+      );
+    const nameMap = new Map(endpointRows.map((p) => [p.id, p.name]));
+    const srcName = nameMap.get(existing.sourcePersonId);
+    const tgtName = nameMap.get(existing.targetPersonId);
+
     const [deleted] = await this.db
       .delete(connections)
       .where(and(eq(connections.id, connectionId), eq(connections.graphId, graphId)))
@@ -986,7 +1447,23 @@ export class GraphService {
     }
 
     const revision = await this.bumpRevision(graphId);
-    return { revision, connectionId: deleted.id };
+    const summary =
+      srcName && tgtName
+        ? `Removed connection between "${srcName}" and "${tgtName}"`
+        : 'Removed connection';
+
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'connection.delete',
+      summary,
+      forwardPayload: { op: 'connection.delete', connectionId: deleted.id },
+      inversePayload: { op: 'connection.create', connection: existingConn },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, connectionId: deleted.id, event };
   }
 
   // ==================== Person Property Definitions ====================
@@ -994,7 +1471,8 @@ export class GraphService {
   async createPersonPropertyDef(
     graphId: string,
     input: CreatePersonPropertyDefInput,
-  ): Promise<{ revision: number; def: PersonPropertyDef }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; def: PersonPropertyDef; event: GraphEventEntry }> {
     await this.ensureGraphExists(graphId);
     try {
       const [created] = await this.db
@@ -1013,8 +1491,20 @@ export class GraphService {
 
       if (!created) throw new AppError(500, 'Failed to create person property definition');
 
+      const def = mapPersonPropDef(created);
       const revision = await this.bumpRevision(graphId);
-      return { revision, def: mapPersonPropDef(created) };
+      const event = await insertGraphEvent(this.db, {
+        graphId,
+        revision,
+        actor,
+        eventType: 'person_property_def.create',
+        summary: `Added person property "${def.label}"`,
+        forwardPayload: { op: 'person_property_def.create', def },
+        inversePayload: { op: 'person_property_def.delete', defId: def.id },
+      });
+      await this.maybeRecordKeyframe(graphId, revision, actor);
+
+      return { revision, def, event };
     } catch (err) {
       if (isPgUniqueViolation(err)) {
         throw new AppError(409, `Person property key "${input.key}" already exists`);
@@ -1027,7 +1517,8 @@ export class GraphService {
     graphId: string,
     defId: string,
     patch: UpdatePersonPropertyDefInput,
-  ): Promise<{ revision: number; def: PersonPropertyDef }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; def: PersonPropertyDef; event: GraphEventEntry }> {
     const [existing] = await this.db
       .select()
       .from(personPropertyDefs)
@@ -1035,6 +1526,8 @@ export class GraphService {
     if (!existing) {
       throw new AppError(404, 'Person property definition not found');
     }
+
+    const beforeDef = mapPersonPropDef(existing);
 
     const [updated] = await this.db
       .update(personPropertyDefs)
@@ -1051,14 +1544,65 @@ export class GraphService {
 
     if (!updated) throw new AppError(404, 'Person property definition not found');
 
+    const afterDef = mapPersonPropDef(updated);
+    const forwardPatch: PersonPropertyDefFieldPatch = {};
+    const inversePatch: PersonPropertyDefFieldPatch = {};
+
+    if (beforeDef.label !== afterDef.label) {
+      forwardPatch.label = afterDef.label;
+      inversePatch.label = beforeDef.label;
+    }
+    if (beforeDef.fieldType !== afterDef.fieldType) {
+      forwardPatch.fieldType = afterDef.fieldType;
+      inversePatch.fieldType = beforeDef.fieldType;
+    }
+    if (!stableJsonEqual(beforeDef.options ?? null, afterDef.options ?? null)) {
+      forwardPatch.options = afterDef.options ?? null;
+      inversePatch.options = beforeDef.options ?? null;
+    }
+    if (beforeDef.required !== afterDef.required) {
+      forwardPatch.required = afterDef.required;
+      inversePatch.required = beforeDef.required;
+    }
+    if (!stableJsonEqual(beforeDef.defaultValue ?? null, afterDef.defaultValue ?? null)) {
+      forwardPatch.defaultValue = afterDef.defaultValue ?? null;
+      inversePatch.defaultValue = beforeDef.defaultValue ?? null;
+    }
+    if (beforeDef.sortOrder !== afterDef.sortOrder) {
+      forwardPatch.sortOrder = afterDef.sortOrder;
+      inversePatch.sortOrder = beforeDef.sortOrder;
+    }
+
     const revision = await this.bumpRevision(graphId);
-    return { revision, def: mapPersonPropDef(updated) };
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'person_property_def.update',
+      summary: `Updated person property "${afterDef.label}"`,
+      forwardPayload: { op: 'person_property_def.update', defId, patch: forwardPatch },
+      inversePayload: { op: 'person_property_def.update', defId, patch: inversePatch },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, def: afterDef, event };
   }
 
   async deletePersonPropertyDef(
     graphId: string,
     defId: string,
-  ): Promise<{ revision: number; defId: string }> {
+    actor?: MutationActor,
+  ): Promise<{ revision: number; defId: string; event: GraphEventEntry }> {
+    const [existing] = await this.db
+      .select()
+      .from(personPropertyDefs)
+      .where(and(eq(personPropertyDefs.id, defId), eq(personPropertyDefs.graphId, graphId)));
+    if (!existing) {
+      throw new AppError(404, 'Person property definition not found');
+    }
+
+    const existingDef = mapPersonPropDef(existing);
+
     const [deleted] = await this.db
       .delete(personPropertyDefs)
       .where(and(eq(personPropertyDefs.id, defId), eq(personPropertyDefs.graphId, graphId)))
@@ -1069,6 +1613,17 @@ export class GraphService {
     }
 
     const revision = await this.bumpRevision(graphId);
-    return { revision, defId: deleted.id };
+    const event = await insertGraphEvent(this.db, {
+      graphId,
+      revision,
+      actor,
+      eventType: 'person_property_def.delete',
+      summary: `Deleted person property "${existingDef.label}"`,
+      forwardPayload: { op: 'person_property_def.delete', defId: deleted.id },
+      inversePayload: { op: 'person_property_def.create', def: existingDef },
+    });
+    await this.maybeRecordKeyframe(graphId, revision, actor);
+
+    return { revision, defId: deleted.id, event };
   }
 }

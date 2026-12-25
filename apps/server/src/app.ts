@@ -2,6 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { createDatabase, type DatabaseHandle } from './db/index.js';
 import { GraphService } from './services/graphService.js';
+import { HistoryService } from './services/historyService.js';
 import { EmailService, type EmailTransport } from './services/emailService.js';
 import { AuthService } from './services/authService.js';
 import { PermissionService, type PermissionConfig } from './services/permissionService.js';
@@ -28,6 +29,7 @@ export interface AppInstance {
   fastify: FastifyInstance;
   realtime: RealtimeGateway;
   graphService: GraphService;
+  historyService: HistoryService;
   authService: AuthService;
   permissionService: PermissionService;
   workspaceService: WorkspaceService;
@@ -72,6 +74,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const permissionService = new PermissionService(dbHandle.db, emailService, permissionConfig);
   const workspaceService = new WorkspaceService(dbHandle.db);
   const graphService = new GraphService(dbHandle.db);
+  const historyService = new HistoryService(dbHandle.db, graphService);
 
   const fastify = Fastify({
     logger: options.logger ?? false,
@@ -85,6 +88,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const realtime = new RealtimeGateway(
     fastify.server,
     graphService,
+    historyService,
     authService,
     permissionService,
     clientOrigin,
@@ -94,12 +98,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     clientOrigin,
     cookieSecure,
   });
-  registerApiRoutes(fastify, graphService, permissionService, workspaceService, realtime);
+  registerApiRoutes(
+    fastify,
+    graphService,
+    historyService,
+    permissionService,
+    workspaceService,
+    realtime,
+  );
 
   return {
     fastify,
     realtime,
     graphService,
+    historyService,
     authService,
     permissionService,
     workspaceService,

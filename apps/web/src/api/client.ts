@@ -1,22 +1,30 @@
 import type {
   AddWorkspaceMemberInput,
   AuthUser,
+  BranchGraphInput,
   CreateGraphInput,
+  CreateSnapshotInput,
   CreateWorkspaceInput,
+  GraphDiff,
+  GraphHistoryResponse,
+  GraphHistoryRestoreResult,
   GraphInvite,
   GraphInvitePreview,
   GraphMember,
   GraphRole,
   GraphSnapshot,
+  GraphSnapshotSummary,
   GraphSummary,
   ImportGraphInput,
   InviteGraphMemberInput,
   LinkAccess,
   UpdateProfileInput,
+  UpdateSnapshotInput,
   UserSession,
   Workspace,
   WorkspaceMember,
 } from '@connections/shared';
+import { loadOrCreateIdentity } from '../realtime/identity.js';
 
 export class ApiError extends Error {
   constructor(
@@ -30,11 +38,15 @@ export class ApiError extends Error {
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const hasBody = init?.body !== undefined;
+  const identity = loadOrCreateIdentity();
   const res = await fetch(url, {
     credentials: 'include',
     ...init,
     headers: {
       ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
+      'x-actor-name': identity.name,
+      'x-actor-color': identity.color,
+      'x-client-id': identity.clientId,
       ...(init?.headers ?? {}),
     },
   });
@@ -170,6 +182,88 @@ export const apiClient = {
     return request<GraphSnapshot>(`/api/graphs/${encodeURIComponent(graphId)}/import`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  // ==================== Version History, Diffs & Snapshots ====================
+
+  async getGraphHistory(
+    graphId: string,
+    options?: { cursor?: number; limit?: number; snapshotsOnly?: boolean },
+  ): Promise<GraphHistoryResponse> {
+    const params = new URLSearchParams();
+    if (options?.cursor !== undefined) params.set('cursor', String(options.cursor));
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.snapshotsOnly) params.set('snapshotsOnly', 'true');
+    const qs = params.toString();
+    return request<GraphHistoryResponse>(
+      `/api/graphs/${encodeURIComponent(graphId)}/history${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  async getGraphRevision(graphId: string, revision: number): Promise<GraphSnapshot> {
+    return request<GraphSnapshot>(
+      `/api/graphs/${encodeURIComponent(graphId)}/revisions/${encodeURIComponent(String(revision))}`,
+    );
+  },
+
+  async getGraphDiff(graphId: string, from: number, to: number): Promise<GraphDiff> {
+    return request<GraphDiff>(
+      `/api/graphs/${encodeURIComponent(graphId)}/diff?from=${encodeURIComponent(String(from))}&to=${encodeURIComponent(String(to))}`,
+    );
+  },
+
+  async createSnapshot(
+    graphId: string,
+    input: CreateSnapshotInput,
+  ): Promise<GraphSnapshotSummary> {
+    return request<GraphSnapshotSummary>(
+      `/api/graphs/${encodeURIComponent(graphId)}/snapshots`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+  },
+
+  async updateSnapshot(
+    graphId: string,
+    snapshotId: string,
+    patch: UpdateSnapshotInput,
+  ): Promise<GraphSnapshotSummary> {
+    return request<GraphSnapshotSummary>(
+      `/api/graphs/${encodeURIComponent(graphId)}/snapshots/${encodeURIComponent(snapshotId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  async deleteSnapshot(graphId: string, snapshotId: string): Promise<void> {
+    await request(
+      `/api/graphs/${encodeURIComponent(graphId)}/snapshots/${encodeURIComponent(snapshotId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async restoreRevision(
+    graphId: string,
+    revision: number,
+  ): Promise<GraphHistoryRestoreResult> {
+    return request<GraphHistoryRestoreResult>(
+      `/api/graphs/${encodeURIComponent(graphId)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ revision }),
+      },
+    );
+  },
+
+  async branchRevision(graphId: string, input: BranchGraphInput): Promise<GraphSnapshot> {
+    return request<GraphSnapshot>(`/api/graphs/${encodeURIComponent(graphId)}/branch`, {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 

@@ -176,6 +176,36 @@ CREATE INDEX IF NOT EXISTS connections_graph_idx ON connections(graph_id);
 CREATE INDEX IF NOT EXISTS connections_source_idx ON connections(source_person_id);
 CREATE INDEX IF NOT EXISTS connections_target_idx ON connections(target_person_id);
 CREATE INDEX IF NOT EXISTS connections_type_idx ON connections(type_id);
+
+CREATE TABLE IF NOT EXISTS graph_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  graph_id UUID NOT NULL REFERENCES graphs(id) ON DELETE CASCADE,
+  revision BIGINT NOT NULL,
+  actor_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  actor_name TEXT NOT NULL DEFAULT 'Anonymous',
+  actor_color TEXT NOT NULL DEFAULT '#6366f1',
+  client_id TEXT NOT NULL DEFAULT '',
+  event_type TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  forward_payload JSONB NOT NULL,
+  inverse_payload JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS graph_events_graph_revision_idx ON graph_events(graph_id, revision);
+CREATE INDEX IF NOT EXISTS graph_events_graph_created_idx ON graph_events(graph_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS graph_snapshots (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  graph_id UUID NOT NULL REFERENCES graphs(id) ON DELETE CASCADE,
+  revision BIGINT NOT NULL,
+  label TEXT,
+  description TEXT NOT NULL DEFAULT '',
+  is_automatic BOOLEAN NOT NULL DEFAULT FALSE,
+  snapshot_data JSONB NOT NULL,
+  created_by_name TEXT NOT NULL DEFAULT 'System',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS graph_snapshots_graph_revision_idx ON graph_snapshots(graph_id, revision DESC);
 `;
 
 export async function createDatabase(databaseUrl?: string): Promise<DatabaseHandle> {

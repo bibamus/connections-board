@@ -3,6 +3,7 @@ import { canEditGraph } from '@connections/shared';
 import { ApiError, apiClient } from './api/client.js';
 import { useGraphStore } from './store/graphStore.js';
 import { useAnalyticsStore } from './store/analyticsStore.js';
+import { useHistoryStore } from './store/historyStore.js';
 import { useAuthStore } from './store/authStore.js';
 import { realtimeClient } from './realtime/socketClient.js';
 import { GraphCanvas, type GraphCanvasHandle } from './engine/GraphCanvas.js';
@@ -10,6 +11,8 @@ import { GraphHome } from './components/GraphHome.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { CanvasToolbar } from './components/CanvasToolbar.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
+import { HistoryDrawer } from './components/HistoryDrawer.js';
+import { HistoryPreviewBanner } from './components/HistoryPreviewBanner.js';
 import { AnalyticsPanel } from './components/AnalyticsPanel.js';
 import { CanvasAnalyticsOverlay } from './components/CanvasAnalyticsOverlay.js';
 import { SchemaManagerModal } from './components/SchemaManagerModal.js';
@@ -105,6 +108,7 @@ export function App() {
     if (!routeSlug) {
       realtimeClient.leaveGraph();
       useAnalyticsStore.getState().resetForGraph();
+      useHistoryStore.getState().resetForGraph();
       hydratedAnalyticsGraphIdRef.current = null;
       setLoadError(null);
       setAccessRevokedReason(null);
@@ -124,6 +128,7 @@ export function App() {
         const analytics = useAnalyticsStore.getState();
         if (hydratedAnalyticsGraphIdRef.current !== snapshot.id) {
           analytics.resetForGraph();
+          useHistoryStore.getState().resetForGraph();
           hydratedAnalyticsGraphIdRef.current = snapshot.id;
           analytics.hydrateFromUrl(snapshot, window.location.search);
         }
@@ -150,6 +155,7 @@ export function App() {
     const analytics = useAnalyticsStore.getState();
     analytics.ensureComputed(graph);
     analytics.recomputeActiveQueries(graph);
+    useHistoryStore.getState().refreshDiffAgainstLive(graph);
   }, [
     graph,
     graph?.revision,
@@ -176,7 +182,24 @@ export function App() {
 
       const state = useGraphStore.getState();
       const analytics = useAnalyticsStore.getState();
-      const editable = canEditGraph(state.graph?.currentUserRole);
+      const history = useHistoryStore.getState();
+      const inPreview = history.previewRevision !== null;
+      const editable = canEditGraph(state.graph?.currentUserRole) && !inPreview;
+
+      // Collaborative Undo (Cmd/Ctrl+Z) & Redo (Cmd/Ctrl+Shift+Z or Ctrl+Y)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey && editable) {
+          e.preventDefault();
+          void realtimeClient.undo();
+          return;
+        }
+        if (((key === 'z' && e.shiftKey) || (key === 'y' && !e.metaKey)) && editable) {
+          e.preventDefault();
+          void realtimeClient.redo();
+          return;
+        }
+      }
 
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
@@ -189,6 +212,10 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
+        if (history.previewRevision !== null) {
+          history.exitPreview();
+          return;
+        }
         if (analytics.egoCenterPersonId) {
           analytics.clearEgoFocus();
         }
@@ -330,6 +357,9 @@ export function App() {
 
         <div className={styles.canvasArea}>
           <GraphCanvas ref={canvasRef} onZoomChange={setZoomPercent} />
+          <HistoryPreviewBanner
+            onOpenGraph={(slug) => navigate(`/g/${encodeURIComponent(slug)}`)}
+          />
           <CanvasAnalyticsOverlay
             onAnimateLayout={(positions, clusters) =>
               canvasRef.current?.animateToPositions(positions, clusters)
@@ -346,6 +376,8 @@ export function App() {
             }
           />
         </div>
+
+        <HistoryDrawer />
 
         <InspectorPanel
           onFocusPerson={(pid) => canvasRef.current?.focusPerson(pid)}

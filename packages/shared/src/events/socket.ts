@@ -10,6 +10,7 @@ import type {
   Person,
   PersonPropertyDef,
 } from '../types/domain.js';
+import type { GraphEventEntry, UndoRedoAckData } from '../types/history.js';
 import type {
   CreateConnectionInput,
   CreateConnectionTypeInput,
@@ -24,7 +25,7 @@ import type {
 } from '../schemas/domain.js';
 
 export type SocketAck<T = undefined> =
-  | { ok: true; revision: number; data: T }
+  | { ok: true; revision: number; data: T; event?: GraphEventEntry }
   | { ok: false; error: string; details?: Array<{ key?: string; message: string }> };
 
 export interface ClientToServerEvents {
@@ -99,6 +100,16 @@ export interface ClientToServerEvents {
     ack: (res: SocketAck<{ defId: string }>) => void,
   ) => void;
 
+  // Collaborative Undo / Redo
+  'history:undo': (
+    payload: { graphId: string; eventId: string },
+    ack: (res: SocketAck<UndoRedoAckData>) => void,
+  ) => void;
+  'history:redo': (
+    payload: { graphId: string; eventId: string },
+    ack: (res: SocketAck<UndoRedoAckData>) => void,
+  ) => void;
+
   // Ephemeral presence events
   'presence:cursor': (payload: { graphId: string; cursor: { x: number; y: number } | null }) => void;
   'presence:selection': (payload: {
@@ -140,6 +151,12 @@ export interface ServerToClientEvents {
   'person_property_def:deleted': (payload: { revision: number; defId: string }) => void;
 
   'graph:imported': (payload: { snapshot: GraphSnapshot }) => void;
+  'graph:restored': (payload: {
+    snapshot: GraphSnapshot;
+    restoredFromRevision: number;
+    actorName: string;
+  }) => void;
+  'history:event_recorded': (payload: { event: GraphEventEntry }) => void;
 
   'access:role_changed': (payload: {
     graphId: string;
