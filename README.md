@@ -24,9 +24,21 @@ npm run dev
 - **Web App:** http://localhost:5173
 - **API & WebSocket Server:** http://localhost:4000
 
+### Docker Compose (Full Stack)
+
+Run the web app, API/WebSocket server, and PostgreSQL together:
+
+```bash
+docker compose up --build
+```
+
+- **Web App:** http://localhost:8080 (override with `WEB_PORT`)
+- **API & WebSocket Server:** http://localhost:4000 (override with `SERVER_PORT`)
+- **PostgreSQL:** `localhost:5432` (override with `POSTGRES_PORT`)
+
 ### Database Options
 - **Zero-config local dev (default):** Uses embedded PostgreSQL (`@electric-sql/pglite`) persisted under `apps/server/data/pgdata`.
-- **Docker PostgreSQL:** Run `docker compose up -d` and set `DATABASE_URL=postgresql://connections:connections@localhost:5432/connections` in `.env` (see `.env.example`).
+- **Docker PostgreSQL (for local `npm run dev`):** Run `docker compose up -d postgres` and set `DATABASE_URL=postgresql://connections:connections@localhost:5432/connections` in `.env` (see `.env.example`).
 
 ## Scripts
 - `npm run dev` — Start both server and web app in development mode.

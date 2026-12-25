@@ -4,18 +4,68 @@ services:
     container_name: connections-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: connections
-      POSTGRES_PASSWORD: connections
-      POSTGRES_DB: connections
+      POSTGRES_USER: ${POSTGRES_USER:-connections}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-connections}
+      POSTGRES_DB: ${POSTGRES_DB:-connections}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U connections -d connections"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 5s
       retries: 5
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    container_name: connections-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4000
+      CLIENT_ORIGIN: ${DOCKER_CLIENT_ORIGIN:-*}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-connections}:${POSTGRES_PASSWORD:-connections}@postgres:5432/${POSTGRES_DB:-connections}
+    ports:
+      - "${SERVER_PORT:-4000}:4000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: connections-web
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      API_UPSTREAM: http://server:4000
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
 
 volumes:
   postgres_data:
