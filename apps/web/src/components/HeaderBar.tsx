@@ -3,6 +3,7 @@ import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowLeft,
+  BarChart3,
   Download,
   Eye,
   Filter,
@@ -22,6 +23,7 @@ import {
   canManageGraphAccess,
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
+import { useAnalyticsStore } from '../store/analyticsStore.js';
 import { useAuthStore } from '../store/authStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { COLLABORATOR_COLORS } from '../realtime/identity.js';
@@ -57,6 +59,8 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
   const setTheme = useGraphStore((s) => s.setTheme);
   const inspectorOpen = useGraphStore((s) => s.inspectorOpen);
   const setInspectorOpen = useGraphStore((s) => s.setInspectorOpen);
+  const analyticsOpen = useAnalyticsStore((s) => s.panelOpen);
+  const toggleAnalytics = useAnalyticsStore((s) => s.togglePanel);
   const openSchemaModal = useGraphStore((s) => s.openSchemaModal);
   const openShareModal = useGraphStore((s) => s.openShareModal);
   const pushToast = useGraphStore((s) => s.pushToast);
@@ -443,6 +447,15 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
           style={{ display: 'none' }}
           onChange={handleImportFile}
         />
+
+        <button
+          type="button"
+          className={`${ui.btn} ${ui.btnIcon} ${analyticsOpen ? ui.btnActive : ''}`}
+          onClick={toggleAnalytics}
+          title="Toggle Graph Analytics Panel"
+        >
+          <BarChart3 size={15} />
+        </button>
 
         <button
           type="button"

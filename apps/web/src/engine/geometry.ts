@@ -25,6 +25,7 @@ export interface EdgeCurveGeometry {
 export function computeEdgeGeometries(
   connections: Connection[],
   positions: Map<string, Point>,
+  nodeRadii?: Map<string, number>,
 ): EdgeCurveGeometry[] {
   const groups = new Map<string, Connection[]>();
 
@@ -47,6 +48,9 @@ export function computeEdgeGeometries(
       const tgt = positions.get(conn.targetPersonId);
       if (!src || !tgt) continue;
 
+      const srcRadius = nodeRadii?.get(conn.sourcePersonId) ?? NODE_RADIUS;
+      const tgtRadius = nodeRadii?.get(conn.targetPersonId) ?? NODE_RADIUS;
+
       const dx = tgt.x - src.x;
       const dy = tgt.y - src.y;
       const dist = Math.hypot(dx, dy) || 1;
@@ -66,23 +70,25 @@ export function computeEdgeGeometries(
         y: midY + ny * curvature,
       };
 
-      // Trim start & end at node perimeter (along tangent toward control point)
+      // Trim start & end at each endpoint's variable node perimeter (along tangent toward control point)
       const sDx = control.x - src.x;
       const sDy = control.y - src.y;
       const sLen = Math.hypot(sDx, sDy) || 1;
       const startAngle = Math.atan2(sDy, sDx);
+      const startTrim = Math.min(srcRadius + 3, Math.max(4, sLen - 4));
       const start: Point = {
-        x: src.x + (sDx / sLen) * (NODE_RADIUS + 3),
-        y: src.y + (sDy / sLen) * (NODE_RADIUS + 3),
+        x: src.x + (sDx / sLen) * startTrim,
+        y: src.y + (sDy / sLen) * startTrim,
       };
 
       const eDx = tgt.x - control.x;
       const eDy = tgt.y - control.y;
       const eLen = Math.hypot(eDx, eDy) || 1;
       const endAngle = Math.atan2(eDy, eDx);
+      const endTrim = Math.min(tgtRadius + 4, Math.max(4, eLen - 4));
       const end: Point = {
-        x: tgt.x - (eDx / eLen) * (NODE_RADIUS + 4),
-        y: tgt.y - (eDy / eLen) * (NODE_RADIUS + 4),
+        x: tgt.x - (eDx / eLen) * endTrim,
+        y: tgt.y - (eDy / eLen) * endTrim,
       };
 
       // Quadratic Bézier midpoint at t = 0.5

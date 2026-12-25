@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { canEditGraph } from '@connections/shared';
 import { ApiError, apiClient } from './api/client.js';
 import { useGraphStore } from './store/graphStore.js';
+import { useAnalyticsStore } from './store/analyticsStore.js';
 import { useAuthStore } from './store/authStore.js';
 import { realtimeClient } from './realtime/socketClient.js';
 import { GraphCanvas, type GraphCanvasHandle } from './engine/GraphCanvas.js';
@@ -9,6 +10,8 @@ import { GraphHome } from './components/GraphHome.js';
 import { HeaderBar } from './components/HeaderBar.js';
 import { CanvasToolbar } from './components/CanvasToolbar.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
+import { AnalyticsPanel } from './components/AnalyticsPanel.js';
+import { CanvasAnalyticsOverlay } from './components/CanvasAnalyticsOverlay.js';
 import { SchemaManagerModal } from './components/SchemaManagerModal.js';
 import { QuickConnectModal } from './components/QuickConnectModal.js';
 import { ShareModal } from './components/ShareModal.js';
@@ -67,6 +70,15 @@ export function App() {
   const authStatus = useAuthStore((s) => s.authStatus);
   const openAuthModal = useAuthStore((s) => s.openAuthModal);
 
+  const analyticsPanelOpen = useAnalyticsStore((s) => s.panelOpen);
+  const sizeByMetric = useAnalyticsStore((s) => s.sizeByMetric);
+  const colorByMetric = useAnalyticsStore((s) => s.colorByMetric);
+  const showCommunityHulls = useAnalyticsStore((s) => s.showCommunityHulls);
+  const highlightArticulationPoints = useAnalyticsStore((s) => s.highlightArticulationPoints);
+  const centralityDirected = useAnalyticsStore((s) => s.centralityDirected);
+
+  const hydratedAnalyticsGraphIdRef = useRef<string | null>(null);
+
   useEffect(() => {
     void hydrateAuth();
   }, [hydrateAuth]);
@@ -92,6 +104,8 @@ export function App() {
   useEffect(() => {
     if (!routeSlug) {
       realtimeClient.leaveGraph();
+      useAnalyticsStore.getState().resetForGraph();
+      hydratedAnalyticsGraphIdRef.current = null;
       setLoadError(null);
       setAccessRevokedReason(null);
       return;
@@ -107,6 +121,12 @@ export function App() {
       .getGraphBySlug(routeSlug)
       .then((snapshot) => {
         if (cancelled) return;
+        const analytics = useAnalyticsStore.getState();
+        if (hydratedAnalyticsGraphIdRef.current !== snapshot.id) {
+          analytics.resetForGraph();
+          hydratedAnalyticsGraphIdRef.current = snapshot.id;
+          analytics.hydrateFromUrl(snapshot, window.location.search);
+        }
         setSnapshot(snapshot);
         realtimeClient.joinGraph(snapshot.id);
       })
@@ -124,6 +144,23 @@ export function App() {
     };
   }, [routeSlug, authUser?.id, authStatus, setSnapshot, setAccessRevokedReason]);
 
+  // Keep memoized analytics & active queries synced when graph revision or encodings change
+  useEffect(() => {
+    if (!graph) return;
+    const analytics = useAnalyticsStore.getState();
+    analytics.ensureComputed(graph);
+    analytics.recomputeActiveQueries(graph);
+  }, [
+    graph,
+    graph?.revision,
+    analyticsPanelOpen,
+    sizeByMetric,
+    colorByMetric,
+    showCommunityHulls,
+    highlightArticulationPoints,
+    centralityDirected,
+  ]);
+
   // Global workspace keyboard shortcuts (role-gated for edits)
   useEffect(() => {
     if (!routeSlug) return;
@@ -138,9 +175,26 @@ export function App() {
       if (inInput) return;
 
       const state = useGraphStore.getState();
+      const analytics = useAnalyticsStore.getState();
       const editable = canEditGraph(state.graph?.currentUserRole);
 
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        if (state.selectedPersonId && !analytics.pathSourceId) {
+          analytics.startPathFrom(state.selectedPersonId);
+        } else {
+          analytics.openPanel('pathfinder');
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
+        if (analytics.egoCenterPersonId) {
+          analytics.clearEgoFocus();
+        }
+        if (analytics.pathResults.length > 0) {
+          analytics.clearPath();
+        }
         state.setActiveTool('select');
         state.selectPerson(null);
         state.selectConnection(null);
@@ -151,9 +205,9 @@ export function App() {
         state.setActiveTool('add-person');
       } else if (e.key === '3' && editable) {
         state.setActiveTool('connect');
-      } else if (e.key.toLowerCase() === 'p' && editable) {
+      } else if (e.key.toLowerCase() === 'p' && !e.metaKey && !e.ctrlKey && editable) {
         state.setPhysicsEnabled(!state.physicsEnabled);
-      } else if (e.key.toLowerCase() === 'f') {
+      } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey) {
         canvasRef.current?.fitToScreen();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && editable) {
         if (state.selectedConnectionId) {
@@ -265,8 +319,23 @@ export function App() {
       <HeaderBar onBackHome={() => navigate('/')} />
 
       <div className={styles.main}>
+        <AnalyticsPanel
+          onFocusPerson={(pid) => canvasRef.current?.focusPerson(pid)}
+          onFocusPeople={(pids) => canvasRef.current?.focusPeople(pids)}
+          onAnimateLayout={(positions, clusters) =>
+            canvasRef.current?.animateToPositions(positions, clusters)
+          }
+          onFitToScreen={() => canvasRef.current?.fitToScreen()}
+        />
+
         <div className={styles.canvasArea}>
           <GraphCanvas ref={canvasRef} onZoomChange={setZoomPercent} />
+          <CanvasAnalyticsOverlay
+            onAnimateLayout={(positions, clusters) =>
+              canvasRef.current?.animateToPositions(positions, clusters)
+            }
+            onFitToScreen={() => canvasRef.current?.fitToScreen()}
+          />
           <CanvasToolbar
             zoomPercent={zoomPercent}
             onZoomIn={() => canvasRef.current?.zoomIn()}
@@ -278,7 +347,13 @@ export function App() {
           />
         </div>
 
-        <InspectorPanel onFocusPerson={(pid) => canvasRef.current?.focusPerson(pid)} />
+        <InspectorPanel
+          onFocusPerson={(pid) => canvasRef.current?.focusPerson(pid)}
+          onAnimateLayout={(positions, clusters) =>
+            canvasRef.current?.animateToPositions(positions, clusters)
+          }
+          onFitToScreen={() => canvasRef.current?.fitToScreen()}
+        />
       </div>
 
       <SchemaManagerModal />

@@ -6,8 +6,10 @@ import {
   useRef,
   useState,
 } from 'react';
+import { Compass, Crosshair, Route, Sparkles, X } from 'lucide-react';
 import { type Connection, type ConnectionType, type Person, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
+import { useAnalyticsStore } from '../store/analyticsStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import {
   NODE_RADIUS,
@@ -17,7 +19,12 @@ import {
   getInitials,
   type Point,
 } from './geometry.js';
-import type { ClusterBadge } from './layouts/index.js';
+import {
+  computePaddedHullPolygon,
+  getHeatmapColor,
+  getScaledNodeRadius,
+} from './analytics/index.js';
+import { computeAutoLayout, type ClusterBadge } from './layouts/index.js';
 import { PhysicsController } from './physics/physicsController.js';
 import styles from './GraphCanvas.module.css';
 
@@ -26,6 +33,7 @@ export interface GraphCanvasHandle {
   zoomIn: () => void;
   zoomOut: () => void;
   focusPerson: (personId: string) => void;
+  focusPeople: (personIds: string[]) => void;
   animateToPositions: (
     positions: Array<{ id: string; x: number; y: number }>,
     clusters?: ClusterBadge[],
@@ -80,11 +88,28 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
     const spaceHeldRef = useRef(false);
 
     const [cursorStyle, setCursorStyle] = useState<string>('grab');
+    const [contextMenu, setContextMenu] = useState<{
+      personId: string;
+      x: number;
+      y: number;
+    } | null>(null);
 
     const graph = useGraphStore((s) => s.graph);
     const activeTool = useGraphStore((s) => s.activeTool);
     const physicsEnabled = useGraphStore((s) => s.physicsEnabled);
     const physicsConfig = useGraphStore((s) => s.physicsConfig);
+
+    const getEffectiveNodeRadii = useCallback((people: Person[]): Map<string, number> | undefined => {
+      const analytics = useAnalyticsStore.getState();
+      if (!analytics.sizeByMetric || !analytics.centrality) return undefined;
+      const normMap = analytics.centrality.normalized[analytics.sizeByMetric];
+      if (!normMap) return undefined;
+      const radii = new Map<string, number>();
+      for (const p of people) {
+        radii.set(p.id, getScaledNodeRadius(normMap[p.id] ?? 0));
+      }
+      return radii;
+    }, []);
 
     const screenToWorld = useCallback((sx: number, sy: number): Point => {
       const cam = cameraRef.current;
@@ -183,6 +208,45 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       [getEffectivePositions, notifyZoom],
     );
 
+    const focusPeople = useCallback(
+      (personIds: string[]) => {
+        const currentGraph = useGraphStore.getState().graph;
+        if (!currentGraph || personIds.length === 0) return;
+        if (personIds.length === 1) {
+          focusPerson(personIds[0]!);
+          return;
+        }
+        const positions = getEffectivePositions(currentGraph.people);
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let found = 0;
+        for (const id of personIds) {
+          const pt = positions.get(id);
+          if (!pt) continue;
+          found++;
+          if (pt.x < minX) minX = pt.x;
+          if (pt.x > maxX) maxX = pt.x;
+          if (pt.y < minY) minY = pt.y;
+          if (pt.y > maxY) maxY = pt.y;
+        }
+        if (found === 0) return;
+        const pad = 120;
+        const spanX = Math.max(220, maxX - minX + pad * 2);
+        const spanY = Math.max(220, maxY - minY + pad * 2);
+        const { width, height } = sizeRef.current;
+        const scale = Math.min(1.25, Math.max(MIN_SCALE, Math.min(width / spanX, height / spanY)));
+        cameraRef.current = {
+          x: (minX + maxX) / 2,
+          y: (minY + maxY) / 2,
+          scale,
+        };
+        notifyZoom();
+      },
+      [focusPerson, getEffectivePositions, notifyZoom],
+    );
+
     const animateToPositions = useCallback(
       (positions: Array<{ id: string; x: number; y: number }>, clusters?: ClusterBadge[]) => {
         const currentGraph = useGraphStore.getState().graph;
@@ -214,12 +278,13 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         zoomIn: () => zoomBy(1.2),
         zoomOut: () => zoomBy(1 / 1.2),
         focusPerson,
+        focusPeople,
         animateToPositions,
         clearClusters: () => {
           clustersRef.current = [];
         },
       }),
-      [animateToPositions, fitToScreen, focusPerson, zoomBy],
+      [animateToPositions, fitToScreen, focusPeople, focusPerson, zoomBy],
     );
 
     // Initialize Physics Controller
@@ -317,14 +382,27 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       return () => observer.disconnect();
     }, []);
 
-    // Hit-test helpers
+    // Hit-test helpers (respecting variable node radii & hidden ego-network nodes)
     const hitTestPerson = useCallback(
-      (world: Point, people: Person[], positions: Map<string, Point>): Person | null => {
+      (
+        world: Point,
+        people: Person[],
+        positions: Map<string, Point>,
+        nodeRadii?: Map<string, number>,
+      ): Person | null => {
+        const analytics = useAnalyticsStore.getState();
+        const hiddenCheck =
+          analytics.egoResult && analytics.egoHideNonNeighbors
+            ? new Set(analytics.egoResult.nodeIds)
+            : null;
+
         for (let i = people.length - 1; i >= 0; i--) {
           const person = people[i]!;
+          if (hiddenCheck && !hiddenCheck.has(person.id)) continue;
           const pos = positions.get(person.id);
           if (!pos) continue;
-          if (Math.hypot(world.x - pos.x, world.y - pos.y) <= NODE_RADIUS + 4) {
+          const r = nodeRadii?.get(person.id) ?? NODE_RADIUS;
+          if (Math.hypot(world.x - pos.x, world.y - pos.y) <= r + 4) {
             return person;
           }
         }
@@ -334,11 +412,17 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
     );
 
     const hitTestConnectHandle = useCallback(
-      (world: Point, personId: string | null, positions: Map<string, Point>): boolean => {
+      (
+        world: Point,
+        personId: string | null,
+        positions: Map<string, Point>,
+        nodeRadii?: Map<string, number>,
+      ): boolean => {
         if (!personId) return false;
         const pos = positions.get(personId);
         if (!pos) return false;
-        const hx = pos.x + NODE_RADIUS + 8;
+        const r = nodeRadii?.get(personId) ?? NODE_RADIUS;
+        const hx = pos.x + r + 8;
         const hy = pos.y;
         return Math.hypot(world.x - hx, world.y - hy) <= 11;
       },
@@ -346,8 +430,22 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
     );
 
     const hitTestConnection = useCallback(
-      (world: Point, connections: Connection[], positions: Map<string, Point>): Connection | null => {
-        const geoms = computeEdgeGeometries(connections, positions);
+      (
+        world: Point,
+        connections: Connection[],
+        positions: Map<string, Point>,
+        nodeRadii?: Map<string, number>,
+      ): Connection | null => {
+        const analytics = useAnalyticsStore.getState();
+        const visibleConnections =
+          analytics.egoResult && analytics.egoHideNonNeighbors
+            ? (() => {
+                const egoEdges = new Set(analytics.egoResult.edgeIds);
+                return connections.filter((c) => egoEdges.has(c.id));
+              })()
+            : connections;
+
+        const geoms = computeEdgeGeometries(visibleConnections, positions, nodeRadii);
         const threshold = Math.max(9, 12 / cameraRef.current.scale);
         let best: Connection | null = null;
         let bestDist = threshold;
@@ -356,7 +454,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
           const d = distanceToQuadraticBezier(world, g.start, g.control, g.end);
           if (d < bestDist) {
             bestDist = d;
-            best = connections.find((c) => c.id === g.connectionId) ?? null;
+            best = visibleConnections.find((c) => c.id === g.connectionId) ?? null;
           }
         }
         return best;
@@ -473,7 +571,9 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         }
 
         if (currentGraph) {
+          const analytics = useAnalyticsStore.getState();
           const positions = getEffectivePositions(currentGraph.people);
+          const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
           const typeMap = new Map<string, ConnectionType>(
             currentGraph.connectionTypes.map((t) => [t.id, t]),
           );
@@ -488,6 +588,121 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
               filterTag: state.filterTag,
             },
           );
+
+          // Active Path lookup maps
+          const activePath =
+            analytics.pathResults.length > 0
+              ? analytics.pathResults[analytics.selectedPathIndex] ?? analytics.pathResults[0] ?? null
+              : null;
+          const pathNodeSteps = new Map<string, number>();
+          const pathEdgeDirections = new Map<string, { reversed: boolean }>();
+          if (activePath) {
+            activePath.nodeIds.forEach((pid, idx) => pathNodeSteps.set(pid, idx + 1));
+            const connLookup = new Map(currentGraph.connections.map((c) => [c.id, c]));
+            activePath.edgeIds.forEach((eid, idx) => {
+              const fromNode = activePath.nodeIds[idx];
+              const c = connLookup.get(eid);
+              const reversed = Boolean(c && fromNode && c.targetPersonId === fromNode);
+              pathEdgeDirections.set(eid, { reversed });
+            });
+          }
+
+          // Active Ego-Network lookup maps
+          const egoResult = analytics.egoResult;
+          const egoNodeSet = egoResult ? new Set(egoResult.nodeIds) : null;
+          const egoEdgeSet = egoResult ? new Set(egoResult.edgeIds) : null;
+          const hideNonEgo = Boolean(egoResult && analytics.egoHideNonNeighbors);
+
+          // Articulation Points & Bridges highlights
+          const articulationSet =
+            analytics.highlightArticulationPoints && analytics.health
+              ? new Set(analytics.health.articulationPointIds)
+              : null;
+          const bridgeEdgeSet =
+            analytics.highlightArticulationPoints && analytics.health
+              ? new Set(analytics.health.bridges.map((b) => b.connectionId))
+              : null;
+
+          // Community Translucent Convex Hull Overlays
+          if (analytics.showCommunityHulls && analytics.communities) {
+            for (const comm of analytics.communities.communities) {
+              const pts: Point[] = [];
+              let maxR = NODE_RADIUS;
+              for (const pid of comm.nodeIds) {
+                if (hideNonEgo && egoNodeSet && !egoNodeSet.has(pid)) continue;
+                const pt = positions.get(pid);
+                if (!pt) continue;
+                pts.push(pt);
+                const nr = nodeRadii?.get(pid) ?? NODE_RADIUS;
+                if (nr > maxR) maxR = nr;
+              }
+              if (pts.length === 0) continue;
+
+              const poly = computePaddedHullPolygon(pts, maxR + 26);
+              if (poly.length < 3) continue;
+
+              const isHighlighted = analytics.highlightedCommunityId === comm.id;
+              const anotherHighlighted =
+                analytics.highlightedCommunityId !== null && !isHighlighted;
+
+              ctx.save();
+              // Smooth closed quadratic spline through edge midpoints
+              ctx.beginPath();
+              const lastPt = poly[poly.length - 1]!;
+              const firstPt = poly[0]!;
+              ctx.moveTo((lastPt.x + firstPt.x) / 2, (lastPt.y + firstPt.y) / 2);
+              for (let i = 0; i < poly.length; i++) {
+                const curr = poly[i]!;
+                const next = poly[(i + 1) % poly.length]!;
+                ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) / 2, (curr.y + next.y) / 2);
+              }
+              ctx.closePath();
+
+              ctx.globalAlpha = isHighlighted ? 0.2 : anotherHighlighted ? 0.04 : 0.11;
+              ctx.fillStyle = comm.color;
+              ctx.fill();
+
+              ctx.globalAlpha = isHighlighted ? 0.85 : anotherHighlighted ? 0.16 : 0.48;
+              ctx.strokeStyle = comm.color;
+              ctx.lineWidth = isHighlighted ? 2.6 : 1.7;
+              if (!isHighlighted) ctx.setLineDash([7, 5]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              // Community label pill near top of hull
+              let minY = Infinity;
+              let avgX = 0;
+              for (const p of poly) {
+                if (p.y < minY) minY = p.y;
+                avgX += p.x;
+              }
+              avgX /= poly.length;
+
+              if (cam.scale >= 0.32 || isHighlighted) {
+                const labelText = `${comm.label} (${comm.nodeIds.length})`;
+                ctx.globalAlpha = anotherHighlighted ? 0.35 : 0.96;
+                ctx.font = '600 11.5px Inter, sans-serif';
+                const lw = ctx.measureText(labelText).width + 14;
+                const lh = 20;
+                const lx = avgX - lw / 2;
+                const ly = minY - lh - 4;
+
+                ctx.beginPath();
+                ctx.roundRect(lx, ly, lw, lh, 10);
+                ctx.fillStyle = surfaceColor;
+                ctx.fill();
+                ctx.strokeStyle = comm.color;
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+
+                ctx.fillStyle = comm.color;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(labelText, avgX, ly + lh / 2 + 0.5);
+              }
+              ctx.restore();
+            }
+          }
 
           // Optional cluster backdrops (when Clustered auto-sort was applied)
           for (const cluster of clustersRef.current) {
@@ -509,13 +724,17 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             ctx.restore();
           }
 
-          // Connections (Edges)
-          const edgeGeoms = computeEdgeGeometries(currentGraph.connections, positions);
+          // Connections (Edges) — with variable node radius trimming
+          const edgeGeoms = computeEdgeGeometries(currentGraph.connections, positions, nodeRadii);
           const connById = new Map(currentGraph.connections.map((c) => [c.id, c]));
 
           for (const g of edgeGeoms) {
             const conn = connById.get(g.connectionId);
             if (!conn) continue;
+
+            const inEgo = !egoEdgeSet || egoEdgeSet.has(conn.id);
+            if (hideNonEgo && !inEgo) continue;
+
             const cType = typeMap.get(conn.typeId);
             const color = cType?.color ?? '#64748b';
             const lineStyle = cType?.lineStyle ?? 'solid';
@@ -523,12 +742,46 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             const isSelected = state.selectedConnectionId === conn.id;
             const isHovered = hoveredConnectionIdRef.current === conn.id;
             const isMatched = filterMatch.matchedConnectionIds.has(conn.id);
+            const pathEdgeMeta = pathEdgeDirections.get(conn.id);
+            const isOnPath = Boolean(pathEdgeMeta);
+            const isBridge = Boolean(bridgeEdgeSet?.has(conn.id));
+
+            let baseAlpha = 1;
+            if (activePath && !isOnPath) {
+              baseAlpha = 0.13;
+            } else if (egoEdgeSet && !inEgo) {
+              baseAlpha = 0.12;
+            } else if (filterMatch.hasActiveFilters && !isMatched) {
+              baseAlpha = 0.14;
+            }
 
             ctx.save();
-            ctx.globalAlpha = filterMatch.hasActiveFilters && !isMatched ? 0.14 : 1;
+            ctx.globalAlpha = baseAlpha;
 
-            // Selection / hover halo
-            if (isSelected || isHovered) {
+            // Bridge warning highlight
+            if (isBridge) {
+              ctx.beginPath();
+              ctx.moveTo(g.start.x, g.start.y);
+              ctx.quadraticCurveTo(g.control.x, g.control.y, g.end.x, g.end.y);
+              ctx.strokeStyle = '#f59e0b';
+              ctx.globalAlpha = Math.min(1, baseAlpha * 0.45);
+              ctx.lineWidth = 8;
+              ctx.stroke();
+              ctx.globalAlpha = baseAlpha;
+            }
+
+            // Active shortest-path glow under-stroke
+            if (isOnPath) {
+              ctx.beginPath();
+              ctx.moveTo(g.start.x, g.start.y);
+              ctx.quadraticCurveTo(g.control.x, g.control.y, g.end.x, g.end.y);
+              ctx.strokeStyle = accentColor;
+              ctx.globalAlpha = 0.28;
+              ctx.lineWidth = 11;
+              ctx.stroke();
+              ctx.globalAlpha = 1;
+            } else if (isSelected || isHovered) {
+              // Selection / hover halo
               ctx.beginPath();
               ctx.moveTo(g.start.x, g.start.y);
               ctx.quadraticCurveTo(g.control.x, g.control.y, g.end.x, g.end.y);
@@ -536,34 +789,52 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
               ctx.globalAlpha = isSelected ? 0.35 : 0.22;
               ctx.lineWidth = 9;
               ctx.stroke();
-              ctx.globalAlpha = filterMatch.hasActiveFilters && !isMatched ? 0.14 : 1;
+              ctx.globalAlpha = baseAlpha;
             }
 
             ctx.beginPath();
             ctx.moveTo(g.start.x, g.start.y);
             ctx.quadraticCurveTo(g.control.x, g.control.y, g.end.x, g.end.y);
-            ctx.strokeStyle = color;
-            ctx.lineWidth = isSelected ? 3.2 : isHovered ? 2.8 : 2.1;
-            if (lineStyle === 'dashed') ctx.setLineDash([8, 6]);
-            else if (lineStyle === 'dotted') ctx.setLineDash([2.5, 5]);
-            else ctx.setLineDash([]);
+            ctx.strokeStyle = isOnPath ? accentColor : color;
+            ctx.lineWidth = isOnPath ? 3.8 : isSelected ? 3.2 : isHovered ? 2.8 : 2.1;
+            if (!isOnPath) {
+              if (lineStyle === 'dashed') ctx.setLineDash([8, 6]);
+              else if (lineStyle === 'dotted') ctx.setLineDash([2.5, 5]);
+              else ctx.setLineDash([]);
+            }
             ctx.stroke();
             ctx.setLineDash([]);
 
-            // Directional arrowheads
-            const arrowSize = isSelected ? 11 : 9.5;
-            if (conn.direction === 'unidirectional') {
-              drawArrowhead(ctx, g.end.x, g.end.y, g.endAngle, arrowSize, color);
-            } else {
-              // Bidirectional: clean smaller dual arrowheads on both ends
-              drawArrowhead(ctx, g.end.x, g.end.y, g.endAngle, arrowSize * 0.85, color);
-              drawArrowhead(ctx, g.start.x, g.start.y, g.startAngle + Math.PI, arrowSize * 0.85, color);
+            // Animated directional flow dashes along highlighted shortest-path edges
+            if (isOnPath && pathEdgeMeta) {
+              ctx.beginPath();
+              ctx.moveTo(g.start.x, g.start.y);
+              ctx.quadraticCurveTo(g.control.x, g.control.y, g.end.x, g.end.y);
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+              ctx.lineWidth = 2;
+              ctx.setLineDash([6, 10]);
+              const flowShift = (now * 0.042) % 16;
+              ctx.lineDashOffset = pathEdgeMeta.reversed ? flowShift : -flowShift;
+              ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.lineDashOffset = 0;
             }
 
-            // Edge label pill (shown when zoomed in enough or selected/hovered)
-            if (cType && (cam.scale >= 0.62 || isSelected || isHovered)) {
+            // Directional arrowheads
+            const arrowColor = isOnPath ? accentColor : color;
+            const arrowSize = isOnPath ? 12 : isSelected ? 11 : 9.5;
+            if (conn.direction === 'unidirectional') {
+              drawArrowhead(ctx, g.end.x, g.end.y, g.endAngle, arrowSize, arrowColor);
+            } else {
+              // Bidirectional: clean smaller dual arrowheads on both ends
+              drawArrowhead(ctx, g.end.x, g.end.y, g.endAngle, arrowSize * 0.85, arrowColor);
+              drawArrowhead(ctx, g.start.x, g.start.y, g.startAngle + Math.PI, arrowSize * 0.85, arrowColor);
+            }
+
+            // Edge label pill (shown when zoomed in enough or selected/hovered/on path)
+            if (cType && (cam.scale >= 0.62 || isSelected || isHovered || isOnPath)) {
               const label = cType.name;
-              ctx.font = `${isSelected ? '600' : '500'} 11px Inter, sans-serif`;
+              ctx.font = `${isSelected || isOnPath ? '600' : '500'} 11px Inter, sans-serif`;
               const metrics = ctx.measureText(label);
               const padX = 7;
               const pillW = metrics.width + padX * 2;
@@ -575,11 +846,11 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
               ctx.roundRect(px, py, pillW, pillH, 10);
               ctx.fillStyle = surfaceColor;
               ctx.fill();
-              ctx.strokeStyle = isSelected ? accentColor : borderSubtle;
-              ctx.lineWidth = isSelected ? 1.5 : 1;
+              ctx.strokeStyle = isOnPath || isSelected ? accentColor : borderSubtle;
+              ctx.lineWidth = isOnPath || isSelected ? 1.6 : 1;
               ctx.stroke();
 
-              ctx.fillStyle = color;
+              ctx.fillStyle = isOnPath ? accentColor : color;
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
               ctx.fillText(label, g.labelPoint.x, g.labelPoint.y + 0.5);
@@ -630,19 +901,72 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             const pos = positions.get(person.id);
             if (!pos) continue;
 
+            const inEgo = !egoNodeSet || egoNodeSet.has(person.id);
+            if (hideNonEgo && !inEgo) continue;
+
+            const r = nodeRadii?.get(person.id) ?? NODE_RADIUS;
             const isSelected = state.selectedPersonId === person.id;
             const isHovered = hoveredPersonIdRef.current === person.id;
             const isMatched = filterMatch.matchedPersonIds.has(person.id);
+            const pathStep = pathNodeSteps.get(person.id);
+            const isOnPath = pathStep !== undefined;
+            const isEgoCenter = egoResult?.centerPersonId === person.id;
+            const egoHop = egoResult?.distances[person.id];
+            const isArticulation = Boolean(articulationSet?.has(person.id));
             const peers = remoteSelectors.get(person.id);
 
+            let nodeAlpha = 1;
+            if (activePath && !isOnPath) {
+              nodeAlpha = 0.2;
+            } else if (egoNodeSet && !inEgo) {
+              nodeAlpha = 0.16;
+            } else if (filterMatch.hasActiveFilters && !isMatched) {
+              nodeAlpha = 0.18;
+            }
+
             ctx.save();
-            ctx.globalAlpha = filterMatch.hasActiveFilters && !isMatched ? 0.18 : 1;
+            ctx.globalAlpha = nodeAlpha;
+
+            // Ego-network center radar halo
+            if (isEgoCenter) {
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, r + 11, 0, Math.PI * 2);
+              ctx.strokeStyle = accentColor;
+              ctx.globalAlpha = 0.28;
+              ctx.lineWidth = 3;
+              ctx.setLineDash([5, 4]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+              ctx.globalAlpha = nodeAlpha;
+            }
+
+            // Centrality Heat-Map Color Ring
+            if (analytics.colorByMetric && analytics.centrality) {
+              const normScore =
+                analytics.centrality.normalized[analytics.colorByMetric]?.[person.id] ?? 0;
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, r + 4.5, 0, Math.PI * 2);
+              ctx.strokeStyle = getHeatmapColor(normScore);
+              ctx.lineWidth = 4.5;
+              ctx.stroke();
+            }
+
+            // Articulation point warning ring
+            if (isArticulation) {
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, r + 8.5, 0, Math.PI * 2);
+              ctx.strokeStyle = '#f59e0b';
+              ctx.lineWidth = 2.6;
+              ctx.setLineDash([4, 3]);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
 
             // Remote collaborator ring(s)
             if (peers && peers.length > 0) {
               peers.forEach((peer, idx) => {
                 ctx.beginPath();
-                ctx.arc(pos.x, pos.y, NODE_RADIUS + 6 + idx * 4, 0, Math.PI * 2);
+                ctx.arc(pos.x, pos.y, r + 6 + idx * 4, 0, Math.PI * 2);
                 ctx.strokeStyle = peer.color;
                 ctx.lineWidth = 2.5;
                 if (peer.dragging) ctx.setLineDash([4, 3]);
@@ -651,43 +975,50 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
               });
             }
 
-            // Local selection / hover halo
-            if (isSelected) {
+            // Active shortest-path highlight halo
+            if (isOnPath) {
               ctx.beginPath();
-              ctx.arc(pos.x, pos.y, NODE_RADIUS + 5, 0, Math.PI * 2);
+              ctx.arc(pos.x, pos.y, r + 6, 0, Math.PI * 2);
+              ctx.strokeStyle = accentColor;
+              ctx.lineWidth = 3.5;
+              ctx.stroke();
+            } else if (isSelected) {
+              ctx.beginPath();
+              ctx.arc(pos.x, pos.y, r + 5, 0, Math.PI * 2);
               ctx.strokeStyle = accentColor;
               ctx.lineWidth = 3;
               ctx.stroke();
             } else if (isHovered) {
               ctx.beginPath();
-              ctx.arc(pos.x, pos.y, NODE_RADIUS + 4, 0, Math.PI * 2);
+              ctx.arc(pos.x, pos.y, r + 4, 0, Math.PI * 2);
               ctx.strokeStyle = person.avatarColor;
               ctx.globalAlpha = 0.45;
               ctx.lineWidth = 3;
               ctx.stroke();
-              ctx.globalAlpha = filterMatch.hasActiveFilters && !isMatched ? 0.18 : 1;
+              ctx.globalAlpha = nodeAlpha;
             }
 
             // Node drop shadow & circle
             ctx.save();
-            ctx.shadowColor = 'rgba(15, 23, 42, 0.18)';
-            ctx.shadowBlur = isSelected ? 14 : 8;
+            ctx.shadowColor = isOnPath ? 'rgba(79, 70, 229, 0.34)' : 'rgba(15, 23, 42, 0.18)';
+            ctx.shadowBlur = isSelected || isOnPath ? 15 : 8;
             ctx.shadowOffsetY = 3;
             ctx.beginPath();
-            ctx.arc(pos.x, pos.y, NODE_RADIUS, 0, Math.PI * 2);
+            ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
             ctx.fillStyle = person.avatarColor;
             ctx.fill();
             ctx.restore();
 
             // Inner white/surface crisp rim
             ctx.beginPath();
-            ctx.arc(pos.x, pos.y, NODE_RADIUS, 0, Math.PI * 2);
+            ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2);
             ctx.strokeStyle = surfaceColor;
             ctx.lineWidth = 2.5;
             ctx.stroke();
 
-            // Initials
-            ctx.font = '700 13px Inter, sans-serif';
+            // Initials (scaled gently with node radius)
+            const initialsFontSize = Math.round(Math.max(11, Math.min(18, r * 0.5)));
+            ctx.font = `700 ${initialsFontSize}px Inter, sans-serif`;
             ctx.fillStyle = '#ffffff';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -695,17 +1026,54 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
             // Pin indicator badge (top-left)
             if (person.pinned) {
+              const px = pos.x - r * 0.72;
+              const py = pos.y - r * 0.72;
               ctx.beginPath();
-              ctx.arc(pos.x - NODE_RADIUS + 4, pos.y - NODE_RADIUS + 4, 7, 0, Math.PI * 2);
+              ctx.arc(px, py, 7, 0, Math.PI * 2);
               ctx.fillStyle = surfaceColor;
               ctx.fill();
               ctx.strokeStyle = accentColor;
               ctx.lineWidth = 1.5;
               ctx.stroke();
               ctx.beginPath();
-              ctx.arc(pos.x - NODE_RADIUS + 4, pos.y - NODE_RADIUS + 4, 2.8, 0, Math.PI * 2);
+              ctx.arc(px, py, 2.8, 0, Math.PI * 2);
               ctx.fillStyle = accentColor;
               ctx.fill();
+            }
+
+            // Path step badge OR Ego-network hop badge (top-right)
+            if (isOnPath && pathStep !== undefined) {
+              const bx = pos.x + r * 0.76;
+              const by = pos.y - r * 0.76;
+              ctx.beginPath();
+              ctx.arc(bx, by, 10, 0, Math.PI * 2);
+              ctx.fillStyle = accentColor;
+              ctx.fill();
+              ctx.strokeStyle = surfaceColor;
+              ctx.lineWidth = 2;
+              ctx.stroke();
+              ctx.font = '700 10.5px Inter, sans-serif';
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(String(pathStep), bx, by + 0.5);
+            } else if (egoHop !== undefined && egoHop > 0) {
+              const bx = pos.x + r * 0.78;
+              const by = pos.y - r * 0.78;
+              const badgeText = `${egoHop}°`;
+              ctx.beginPath();
+              ctx.roundRect(bx - 11, by - 9, 22, 18, 9);
+              ctx.fillStyle =
+                egoHop === 1 ? '#10b981' : egoHop === 2 ? '#0ea5e9' : '#8b5cf6';
+              ctx.fill();
+              ctx.strokeStyle = surfaceColor;
+              ctx.lineWidth = 1.8;
+              ctx.stroke();
+              ctx.font = '700 10px Inter, sans-serif';
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(badgeText, bx, by + 0.5);
             }
 
             // Quick-connect handle on hover (right edge)
@@ -715,7 +1083,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
               !draggingRef.current &&
               canEditGraph(currentGraph.currentUserRole)
             ) {
-              const hx = pos.x + NODE_RADIUS + 8;
+              const hx = pos.x + r + 8;
               const hy = pos.y;
               ctx.beginPath();
               ctx.arc(hx, hy, 8.5, 0, Math.PI * 2);
@@ -735,10 +1103,10 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             }
 
             // Person name label below node
-            if (cam.scale >= 0.35 || isSelected || isHovered) {
-              ctx.font = `${isSelected ? '700' : '600'} 12.5px Inter, sans-serif`;
+            if (cam.scale >= 0.35 || isSelected || isHovered || isOnPath || isEgoCenter) {
+              ctx.font = `${isSelected || isOnPath ? '700' : '600'} 12.5px Inter, sans-serif`;
               const labelW = ctx.measureText(person.name).width;
-              const ly = pos.y + NODE_RADIUS + 14;
+              const ly = pos.y + r + 14;
 
               // Subtle pill behind text for readability over edges
               ctx.beginPath();
@@ -771,7 +1139,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
               ctx.font = '600 10px Inter, sans-serif';
               const bw = ctx.measureText(badge.name).width + 10;
               const bx = pos.x - bw / 2;
-              const by = pos.y - NODE_RADIUS - 24;
+              const by = pos.y - r - 24;
               ctx.beginPath();
               ctx.roundRect(bx, by, bw, 16, 8);
               ctx.fillStyle = badge.color;
@@ -833,7 +1201,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
       rafId = requestAnimationFrame(render);
       return () => cancelAnimationFrame(rafId);
-    }, [getEffectivePositions]);
+    }, [getEffectiveNodeRadii, getEffectivePositions]);
 
     // Pointer Event Handlers
     const getCanvasCoords = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
@@ -842,6 +1210,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
     };
 
     const handlePointerDown = async (e: React.PointerEvent<HTMLCanvasElement>) => {
+      setContextMenu(null);
       const currentGraph = useGraphStore.getState().graph;
       if (!currentGraph) return;
 
@@ -849,6 +1218,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       const screenPt = getCanvasCoords(e);
       const worldPt = screenToWorld(screenPt.x, screenPt.y);
       const positions = getEffectivePositions(currentGraph.people);
+      const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
       const state = useGraphStore.getState();
 
       // Middle click or Space+click -> Pan
@@ -892,7 +1262,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       if (
         editable &&
         state.activeTool === 'select' &&
-        hitTestConnectHandle(worldPt, hoveredPersonIdRef.current, positions)
+        hitTestConnectHandle(worldPt, hoveredPersonIdRef.current, positions, nodeRadii)
       ) {
         draggingRef.current = {
           kind: 'connect',
@@ -903,7 +1273,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         return;
       }
 
-      const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions);
+      const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
 
       // Connect tool or Shift+Drag from person -> draw connection
       if (editable && hitPerson && (state.activeTool === 'connect' || e.shiftKey)) {
@@ -946,7 +1316,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         return;
       }
 
-      const hitConn = hitTestConnection(worldPt, currentGraph.connections, positions);
+      const hitConn = hitTestConnection(worldPt, currentGraph.connections, positions, nodeRadii);
       if (hitConn) {
         state.selectConnection(hitConn.id);
         realtimeClient.emitSelection([], [hitConn.id], null);
@@ -986,7 +1356,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         if (drag.kind === 'connect') {
           drag.currentWorld = worldPt;
           const positions = getEffectivePositions(currentGraph.people);
-          const target = hitTestPerson(worldPt, currentGraph.people, positions);
+          const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
+          const target = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
           hoveredPersonIdRef.current = target?.id ?? null;
           return;
         }
@@ -1011,18 +1382,19 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
       // Hover hit-testing
       const positions = getEffectivePositions(currentGraph.people);
+      const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
       const state = useGraphStore.getState();
 
       if (
         canEditGraph(currentGraph.currentUserRole) &&
         state.activeTool === 'select' &&
-        hitTestConnectHandle(worldPt, hoveredPersonIdRef.current, positions)
+        hitTestConnectHandle(worldPt, hoveredPersonIdRef.current, positions, nodeRadii)
       ) {
         setCursorStyle('crosshair');
         return;
       }
 
-      const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions);
+      const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
       hoveredPersonIdRef.current = hitPerson?.id ?? null;
       if (hitPerson) {
         hoveredConnectionIdRef.current = null;
@@ -1030,7 +1402,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         return;
       }
 
-      const hitConn = hitTestConnection(worldPt, currentGraph.connections, positions);
+      const hitConn = hitTestConnection(worldPt, currentGraph.connections, positions, nodeRadii);
       hoveredConnectionIdRef.current = hitConn?.id ?? null;
       if (hitConn) {
         setCursorStyle('pointer');
@@ -1058,7 +1430,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         const screenPt = getCanvasCoords(e);
         const worldPt = screenToWorld(screenPt.x, screenPt.y);
         const positions = getEffectivePositions(currentGraph.people);
-        const target = hitTestPerson(worldPt, currentGraph.people, positions);
+        const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
+        const target = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
         if (target && target.id !== drag.sourcePersonId) {
           state.setQuickConnectDraft({
             sourcePersonId: drag.sourcePersonId,
@@ -1099,14 +1472,40 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       hoveredConnectionIdRef.current = null;
     };
 
+    const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const currentGraph = useGraphStore.getState().graph;
+      if (!currentGraph) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const worldPt = screenToWorld(sx, sy);
+      const positions = getEffectivePositions(currentGraph.people);
+      const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
+      const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
+      if (!hitPerson) {
+        setContextMenu(null);
+        return;
+      }
+
+      e.preventDefault();
+      useGraphStore.getState().selectPerson(hitPerson.id);
+      realtimeClient.emitSelection([hitPerson.id], [], null);
+
+      const clampedX = Math.min(sx, Math.max(8, sizeRef.current.width - 225));
+      const clampedY = Math.min(sy, Math.max(8, sizeRef.current.height - 190));
+      setContextMenu({ personId: hitPerson.id, x: clampedX, y: clampedY });
+    };
+
     const handleDoubleClick = async (e: React.MouseEvent<HTMLCanvasElement>) => {
+      setContextMenu(null);
       const currentGraph = useGraphStore.getState().graph;
       if (!currentGraph || !canEditGraph(currentGraph.currentUserRole)) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const worldPt = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
       const positions = getEffectivePositions(currentGraph.people);
-      if (hitTestPerson(worldPt, currentGraph.people, positions)) return;
-      if (hitTestConnection(worldPt, currentGraph.connections, positions)) return;
+      const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
+      if (hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii)) return;
+      if (hitTestConnection(worldPt, currentGraph.connections, positions, nodeRadii)) return;
 
       const created = await realtimeClient.createPerson({
         name: `Person ${currentGraph.people.length + 1}`,
@@ -1131,6 +1530,13 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       zoomBy(factor, { x: e.clientX - rect.left, y: e.clientY - rect.top });
     };
 
+    const contextPerson =
+      contextMenu && graph
+        ? graph.people.find((p) => p.id === contextMenu.personId) ?? null
+        : null;
+    const analyticsPathSourceId = useAnalyticsStore((s) => s.pathSourceId);
+    const analyticsEgoCenterId = useAnalyticsStore((s) => s.egoCenterPersonId);
+
     const modeHintText =
       activeTool === 'add-person'
         ? 'Click anywhere on the canvas to place a new person (Esc to cancel)'
@@ -1150,11 +1556,94 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerLeave={handlePointerLeave}
+          onContextMenu={handleContextMenu}
           onDoubleClick={handleDoubleClick}
           onWheel={handleWheel}
         />
 
         {modeHintText && <div className={styles.modeHint}>{modeHintText}</div>}
+
+        {contextMenu && contextPerson && graph && (
+          <div
+            className={styles.contextMenu}
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className={styles.contextMenuHeader}>{contextPerson.name}</div>
+            <button
+              type="button"
+              className={styles.contextMenuItem}
+              onClick={() => {
+                useAnalyticsStore.getState().startPathFrom(contextPerson.id);
+                setContextMenu(null);
+              }}
+            >
+              <Route size={14} /> Find path from here...
+            </button>
+            {analyticsPathSourceId && analyticsPathSourceId !== contextPerson.id && (
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const a = useAnalyticsStore.getState();
+                  a.setPathTarget(contextPerson.id);
+                  a.openPanel('pathfinder');
+                  const paths = a.runPathfinding(graph);
+                  if (paths[0]) focusPeople(paths[0].nodeIds);
+                  setContextMenu(null);
+                }}
+              >
+                <Compass size={14} /> Find path to here
+              </button>
+            )}
+            {analyticsEgoCenterId === contextPerson.id ? (
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  useAnalyticsStore.getState().clearEgoFocus();
+                  setContextMenu(null);
+                }}
+              >
+                <X size={14} /> Clear neighborhood focus
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  useAnalyticsStore.getState().startEgoFocus(contextPerson.id, graph, 2);
+                  focusPerson(contextPerson.id);
+                  setContextMenu(null);
+                }}
+              >
+                <Crosshair size={14} /> Focus neighborhood (2 hops)
+              </button>
+            )}
+            <button
+              type="button"
+              className={styles.contextMenuItem}
+              onClick={async () => {
+                setContextMenu(null);
+                const result = await computeAutoLayout({
+                  mode: 'radial',
+                  people: graph.people,
+                  connections: graph.connections,
+                  connectionTypes: graph.connectionTypes,
+                  selectedPersonId: contextPerson.id,
+                });
+                animateToPositions(result.positions, result.clusters);
+                const editable = canEditGraph(graph.currentUserRole);
+                if (editable && useGraphStore.getState().layoutOptions.syncToCollaborators) {
+                  await realtimeClient.commitPositions(result.positions);
+                }
+                setTimeout(() => fitToScreen(), 480);
+              }}
+            >
+              <Sparkles size={14} /> Radial layout from here
+            </button>
+          </div>
+        )}
 
         {graph && graph.people.length === 0 && (
           <div className={styles.emptyPrompt}>

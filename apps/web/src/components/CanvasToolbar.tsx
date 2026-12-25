@@ -2,12 +2,14 @@ import { useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   Atom,
+  BarChart3,
   ChevronDown,
   GitBranch,
   LayoutGrid,
   Maximize2,
   MousePointer2,
   RotateCcw,
+  Route,
   Sliders,
   Sparkles,
   UserPlus,
@@ -16,6 +18,8 @@ import {
 } from 'lucide-react';
 import { type LayoutMode, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
+import { useAnalyticsStore } from '../store/analyticsStore.js';
+import { detectCommunitiesLouvain } from '../engine/analytics/index.js';
 import { computeAutoLayout, type ClusterBadge } from '../engine/layouts/index.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import ui from './ui.module.css';
@@ -63,6 +67,11 @@ export function CanvasToolbar({
   const updateLayoutOptions = useGraphStore((s) => s.updateLayoutOptions);
   const pushToast = useGraphStore((s) => s.pushToast);
 
+  const analyticsOpen = useAnalyticsStore((s) => s.panelOpen);
+  const analyticsTab = useAnalyticsStore((s) => s.activeTab);
+  const openAnalytics = useAnalyticsStore((s) => s.openPanel);
+  const toggleAnalytics = useAnalyticsStore((s) => s.togglePanel);
+
   const [sorting, setSorting] = useState(false);
 
   if (!graph) return null;
@@ -76,6 +85,17 @@ export function CanvasToolbar({
 
     setSorting(true);
     try {
+      let communityLabelsByPersonId: Record<string, string> | undefined;
+      if (mode === 'clustered' && layoutOptions.clusterBy === 'community') {
+        const commResult = detectCommunitiesLouvain(graph.people, graph.connections);
+        communityLabelsByPersonId = {};
+        for (const c of commResult.communities) {
+          for (const pid of c.nodeIds) {
+            communityLabelsByPersonId[pid] = c.label;
+          }
+        }
+      }
+
       const result = await computeAutoLayout({
         mode,
         people: graph.people,
@@ -85,6 +105,7 @@ export function CanvasToolbar({
         sortBy: layoutOptions.sortBy,
         hierarchicalDirection: layoutOptions.hierarchicalDirection,
         clusterBy: layoutOptions.clusterBy,
+        communityLabelsByPersonId,
       });
 
       onAnimateLayout(result.positions, result.clusters);
@@ -245,6 +266,7 @@ export function CanvasToolbar({
                   >
                     <option value="tag">First Tag</option>
                     <option value="dominantType">Dominant Connection Type</option>
+                    <option value="community">Detected Community (Louvain)</option>
                     {graph.personPropertyDefs.map((def) => (
                       <option key={def.id} value={`prop:${def.key}`}>
                         Property: {def.label}
@@ -393,6 +415,33 @@ export function CanvasToolbar({
           </Popover.Root>
         </>
       )}
+
+      <div className={styles.sep} />
+
+      {/* Analytics & Pathfinding Controls */}
+      <button
+        type="button"
+        className={`${ui.btn} ${analyticsOpen && analyticsTab === 'pathfinder' ? ui.btnActive : ''}`}
+        onClick={() => {
+          if (selectedPersonId && !useAnalyticsStore.getState().pathSourceId) {
+            useAnalyticsStore.getState().startPathFrom(selectedPersonId);
+          } else {
+            openAnalytics('pathfinder');
+          }
+        }}
+        title="Find Shortest Path (Ctrl/Cmd+Shift+P)"
+      >
+        <Route size={15} /> Find Path
+      </button>
+
+      <button
+        type="button"
+        className={`${ui.btn} ${analyticsOpen ? ui.btnActive : ''}`}
+        onClick={toggleAnalytics}
+        title="Toggle Graph Analytics Panel"
+      >
+        <BarChart3 size={15} /> Analytics
+      </button>
 
       <div className={styles.sep} />
 

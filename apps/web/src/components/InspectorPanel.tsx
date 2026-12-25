@@ -2,27 +2,34 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
+  BarChart3,
+  Crosshair,
   GitCommitHorizontal,
   Link2,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
+  Route,
   Settings2,
+  Sparkles,
   Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
 import {
   type Connection,
+  type EgoDirection,
   type Person,
   type PropertyBag,
   type PropertyValue,
   canEditGraph,
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
+import { useAnalyticsStore } from '../store/analyticsStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { getInitials } from '../engine/geometry.js';
+import { computeAutoLayout, type ClusterBadge } from '../engine/layouts/index.js';
 import { DynamicPropertyFields } from './DynamicPropertyFields.js';
 import ui from './ui.module.css';
 import styles from './InspectorPanel.module.css';
@@ -42,9 +49,18 @@ const PERSON_COLORS = [
 
 interface InspectorPanelProps {
   onFocusPerson: (personId: string) => void;
+  onAnimateLayout?: (
+    positions: Array<{ id: string; x: number; y: number }>,
+    clusters?: ClusterBadge[],
+  ) => void;
+  onFitToScreen?: () => void;
 }
 
-export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
+export function InspectorPanel({
+  onFocusPerson,
+  onAnimateLayout,
+  onFitToScreen,
+}: InspectorPanelProps) {
   const graph = useGraphStore((s) => s.graph);
   const open = useGraphStore((s) => s.inspectorOpen);
   const setOpen = useGraphStore((s) => s.setInspectorOpen);
@@ -75,6 +91,8 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
         readOnly={!editable}
         onClose={() => setOpen(false)}
         onFocusPerson={onFocusPerson}
+        onAnimateLayout={onAnimateLayout}
+        onFitToScreen={onFitToScreen}
         onSelectConnection={(cid) => {
           selectConnection(cid);
           realtimeClient.emitSelection([], [cid], null);
@@ -137,7 +155,25 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
         <div className={styles.section}>
           <div className={styles.sectionTitle}>
             <span>Connection Types Legend</span>
-            {editable && (
+            <div className={styles.section}>
+          <div className={styles.sectionTitle}>Network Intelligence</div>
+          <button
+            type="button"
+            className={ui.btn}
+            onClick={() => useAnalyticsStore.getState().openPanel('overview')}
+          >
+            <BarChart3 size={14} /> Open Graph Analytics
+          </button>
+          <button
+            type="button"
+            className={ui.btn}
+            onClick={() => useAnalyticsStore.getState().openPanel('pathfinder')}
+          >
+            <Route size={14} /> Find Shortest Path
+          </button>
+        </div>
+
+        {editable && (
               <button
                 type="button"
                 className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
@@ -170,6 +206,24 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
               </button>
             );
           })}
+        </div>
+
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>Network Intelligence</div>
+          <button
+            type="button"
+            className={ui.btn}
+            onClick={() => useAnalyticsStore.getState().openPanel('overview')}
+          >
+            <BarChart3 size={14} /> Open Graph Analytics
+          </button>
+          <button
+            type="button"
+            className={ui.btn}
+            onClick={() => useAnalyticsStore.getState().openPanel('pathfinder')}
+          >
+            <Route size={14} /> Find Shortest Path
+          </button>
         </div>
 
         {editable && (
@@ -243,6 +297,11 @@ interface PersonInspectorProps {
   readOnly: boolean;
   onClose: () => void;
   onFocusPerson: (personId: string) => void;
+  onAnimateLayout?: (
+    positions: Array<{ id: string; x: number; y: number }>,
+    clusters?: ClusterBadge[],
+  ) => void;
+  onFitToScreen?: () => void;
   onSelectConnection: (connectionId: string) => void;
   onOpenConnect: () => void;
   onManageProperties: () => void;
@@ -252,11 +311,29 @@ function PersonInspector({
   person,
   readOnly,
   onClose,
+  onFocusPerson,
+  onAnimateLayout,
+  onFitToScreen,
   onSelectConnection,
   onOpenConnect,
   onManageProperties,
 }: PersonInspectorProps) {
   const graph = useGraphStore((s) => s.graph)!;
+  const layoutOptions = useGraphStore((s) => s.layoutOptions);
+  const pushToast = useGraphStore((s) => s.pushToast);
+
+  const egoCenterPersonId = useAnalyticsStore((s) => s.egoCenterPersonId);
+  const egoHops = useAnalyticsStore((s) => s.egoHops);
+  const egoDirection = useAnalyticsStore((s) => s.egoDirection);
+  const egoHideNonNeighbors = useAnalyticsStore((s) => s.egoHideNonNeighbors);
+  const startEgoFocus = useAnalyticsStore((s) => s.startEgoFocus);
+  const setEgoHops = useAnalyticsStore((s) => s.setEgoHops);
+  const setEgoDirection = useAnalyticsStore((s) => s.setEgoDirection);
+  const setEgoHideNonNeighbors = useAnalyticsStore((s) => s.setEgoHideNonNeighbors);
+  const clearEgoFocus = useAnalyticsStore((s) => s.clearEgoFocus);
+  const startPathFrom = useAnalyticsStore((s) => s.startPathFrom);
+
+  const isEgoFocusedHere = egoCenterPersonId === person.id;
 
   const [name, setName] = useState(person.name);
   const [description, setDescription] = useState(person.description);
@@ -434,6 +511,115 @@ function PersonInspector({
               </div>
             )}
           </div>
+        </div>
+
+        <div className={styles.section}>
+          <div className={styles.sectionTitle}>
+            <span>Network &amp; Path Actions</span>
+          </div>
+          <div className={ui.grid2}>
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnSm} ${isEgoFocusedHere ? ui.btnActive : ''}`}
+              onClick={() => {
+                if (isEgoFocusedHere) {
+                  clearEgoFocus();
+                } else {
+                  startEgoFocus(person.id, graph);
+                  onFocusPerson(person.id);
+                }
+              }}
+            >
+              <Crosshair size={13} />
+              {isEgoFocusedHere ? 'Unfocus' : 'Focus Neighborhood'}
+            </button>
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnSm}`}
+              onClick={() => startPathFrom(person.id)}
+            >
+              <Route size={13} /> Find Path From Here
+            </button>
+          </div>
+
+          {isEgoFocusedHere && (
+            <div
+              style={{
+                padding: 10,
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--bg-surface-subtle)',
+                border: '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div className={ui.rowBetween} style={{ fontSize: 12 }}>
+                <span style={{ fontWeight: 600 }}>Hop Depth</span>
+                <span className={ui.badge}>
+                  {egoHops} {egoHops === 1 ? 'hop' : 'hops'}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={1}
+                max={3}
+                step={1}
+                value={egoHops}
+                style={{ width: '100%', accentColor: 'var(--accent)' }}
+                onChange={(e) => setEgoHops(Number(e.target.value) as 1 | 2 | 3, graph)}
+              />
+
+              <div className={ui.field}>
+                <span className={ui.fieldLabel}>Direction</span>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+                  {(['all', 'incoming', 'outgoing'] as EgoDirection[]).map((dir) => (
+                    <button
+                      key={dir}
+                      type="button"
+                      className={`${ui.btn} ${ui.btnSm} ${egoDirection === dir ? ui.btnActive : ''}`}
+                      onClick={() => setEgoDirection(dir, graph)}
+                    >
+                      {dir === 'all' ? 'All' : dir === 'incoming' ? 'In' : 'Out'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className={ui.row} style={{ fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={egoHideNonNeighbors}
+                  onChange={(e) => setEgoHideNonNeighbors(e.target.checked)}
+                />
+                Hide non-neighbor nodes
+              </label>
+
+              {onAnimateLayout && (
+                <button
+                  type="button"
+                  className={`${ui.btn} ${ui.btnSm}`}
+                  onClick={async () => {
+                    const result = await computeAutoLayout({
+                      mode: 'radial',
+                      people: graph.people,
+                      connections: graph.connections,
+                      connectionTypes: graph.connectionTypes,
+                      selectedPersonId: person.id,
+                    });
+                    onAnimateLayout(result.positions, result.clusters);
+                    if (!readOnly && layoutOptions.syncToCollaborators) {
+                      await realtimeClient.commitPositions(result.positions);
+                    }
+                    setTimeout(() => onFitToScreen?.(), 480);
+                    pushToast('info', `Centered radial layout on ${person.name}`);
+                  }}
+                >
+                  <Sparkles size={12} /> Center Radial Layout Here
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <hr className={ui.divider} />

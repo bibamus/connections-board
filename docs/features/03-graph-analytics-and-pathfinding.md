@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-03` |
-| **Status** | `Planned` |
+| **Status** | ✅ `Done` |
 | **Priority** | `P1 — High` |
 | **Effort** | `L` |
 | **Milestone** | `M2 — Intelligence & Power Workflows` |
@@ -97,26 +97,26 @@ Shared type additions in `packages/shared/src/types/analytics.ts`:
 ## 6. Implementation Checklist
 
 ### Algorithms (`engine/analytics` or `packages/shared`)
-- [ ] Build direction-aware, filter-aware graph adjacency adapter handling parallel multi-edges cleanly.
-- [ ] Implement BFS shortest path, weighted Dijkstra, and Yen's K-shortest paths.
-- [ ] Implement Degree (in/out/total), Brandes' Betweenness, Closeness, and PageRank centrality algorithms.
-- [ ] Implement Connected Components, Tarjan's Articulation Points / Bridges, Graph Density, and Diameter metrics.
-- [ ] Implement Louvain community detection + convex hull geometry helper for canvas overlays.
-- [ ] Implement N-hop Ego-Network extractor and fuzzy duplicate-person detector.
+- [x] Build direction-aware, filter-aware graph adjacency adapter handling parallel multi-edges cleanly.
+- [x] Implement BFS shortest path, weighted Dijkstra, and Yen's K-shortest paths.
+- [x] Implement Degree (in/out/total), Brandes' Betweenness, Closeness, and PageRank centrality algorithms.
+- [x] Implement Connected Components, Tarjan's Articulation Points / Bridges, Graph Density, and Diameter metrics.
+- [x] Implement Louvain community detection + convex hull geometry helper for canvas overlays.
+- [x] Implement N-hop Ego-Network extractor and fuzzy duplicate-person detector.
 
 ### Store & Canvas Integration
-- [ ] Create `analyticsStore` with memoized recomputation keyed by `(graph.revision, filterSignature)`.
-- [ ] Update `GraphCanvas` hit-testing & rendering to support variable node radii cleanly (no mismatched click targets!).
-- [ ] Render animated path highlights, step badges, metric heat-rings, and translucent community hulls in `GraphCanvas`.
+- [x] Create `analyticsStore` with memoized recomputation keyed by `(graph.revision, filterSignature)`.
+- [x] Update `GraphCanvas` hit-testing & rendering to support variable node radii cleanly (no mismatched click targets!).
+- [x] Render animated path highlights, step badges, metric heat-rings, and translucent community hulls in `GraphCanvas`.
 
 ### UI Components
-- [ ] Build `AnalyticsPanel` (Overview stats, Pathfinder form + interactive path list, Top-N Rankings table, Community cards with "Apply as Tags", Health & Orphan explorer).
-- [ ] Add quick "Focus Neighborhood (N-hops)" and "Find Path From Here" actions inside `InspectorPanel`.
-- [ ] Add visual encoding legend overlay on canvas when a centrality metric or community overlay is active.
+- [x] Build `AnalyticsPanel` (Overview stats, Pathfinder form + interactive path list, Top-N Rankings table, Community cards with "Apply as Tags", Health & Orphan explorer).
+- [x] Add quick "Focus Neighborhood (N-hops)" and "Find Path From Here" actions inside `InspectorPanel`.
+- [x] Add visual encoding legend overlay on canvas when a centrality metric or community overlay is active.
 
 ### Testing & Verification
-- [ ] Comprehensive Vitest unit suite on known benchmark graphs (Zachary's Karate Club, star graph, barbell graph, directed DAG, disconnected components, parallel multi-edges).
-- [ ] Verify variable node radii keep canvas hit-testing, edge perimeter intersections, and arrowheads geometrically accurate.
+- [x] Comprehensive Vitest unit suite on known benchmark graphs (Zachary's Karate Club, star graph, barbell graph, directed DAG, disconnected components, parallel multi-edges).
+- [x] Verify variable node radii keep canvas hit-testing, edge perimeter intersections, and arrowheads geometrically accurate.
 
 ---
 

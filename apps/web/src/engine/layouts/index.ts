@@ -18,7 +18,8 @@ export interface LayoutComputeInput {
   selectedPersonId?: string | null;
   sortBy?: string; // 'name' | 'degree' | 'createdAt' | 'prop:<key>'
   hierarchicalDirection?: 'DOWN' | 'RIGHT';
-  clusterBy?: string; // 'tag' | 'dominantType' | 'prop:<key>'
+  clusterBy?: string; // 'tag' | 'dominantType' | 'community' | 'prop:<key>'
+  communityLabelsByPersonId?: Record<string, string>;
 }
 
 export interface ClusterBadge {
@@ -327,6 +328,7 @@ function runClusteredLayout(
   connections: Connection[],
   connectionTypes: ConnectionType[],
   clusterBy = 'tag',
+  communityLabelsByPersonId?: Record<string, string>,
 ): LayoutComputeResult {
   if (people.length === 0) return { positions: [] };
 
@@ -335,7 +337,9 @@ function runClusteredLayout(
 
   for (const p of people) {
     let key = 'Ungrouped';
-    if (clusterBy === 'tag') {
+    if (clusterBy === 'community') {
+      key = communityLabelsByPersonId?.[p.id] ?? 'Community';
+    } else if (clusterBy === 'tag') {
       key = p.tags[0] ?? 'Untagged';
     } else if (clusterBy === 'dominantType') {
       const counts = new Map<string, number>();
@@ -453,6 +457,7 @@ export async function computeAutoLayout(input: LayoutComputeInput): Promise<Layo
         input.connections,
         input.connectionTypes,
         input.clusterBy,
+        input.communityLabelsByPersonId,
       );
   }
 }

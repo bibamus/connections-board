@@ -11,7 +11,7 @@
 | :--- | :--- | :---: | :---: | :---: | :--- | :--- | :---: | :--- |
 | `FEAT-01` | [User Accounts, Auth & Role-Based Permissions](./01-auth-accounts-and-permissions.md) | ✅ `Done` | `P0` | `XL` | M1 — Foundations | None | `17 / 17` | _Implemented_ |
 | `FEAT-02` | [Version History, Collaborative Undo/Redo & Snapshots](./02-version-history-undo-and-audit-log.md) | ⬜ `Planned` | `P0` | `L` | M1 — Foundations | Soft: `FEAT-01` | `0 / 15` | _Unassigned_ |
-| `FEAT-03` | [Graph Analytics, Pathfinding & Network Insights](./03-graph-analytics-and-pathfinding.md) | ⬜ `Planned` | `P1` | `L` | M2 — Power Workflows | None | `0 / 14` | _Unassigned_ |
+| `FEAT-03` | [Graph Analytics, Pathfinding & Network Insights](./03-graph-analytics-and-pathfinding.md) | ✅ `Done` | `P1` | `L` | M2 — Power Workflows | None | `14 / 14` | _Implemented_ |
 | `FEAT-04` | [Canvas Power Tools: Multi-Select, Groups, Minimap & Media](./04-canvas-power-tools-groups-and-media.md) | ⬜ `Planned` | `P1` | `XL` | M2 — Power Workflows | None | `0 / 16` | _Unassigned_ |
 | `FEAT-05` | [Multi-View Workspace: Table, Matrix, Saved Views & Queries](./05-multi-view-workspace-and-saved-views.md) | ⬜ `Planned` | `P1` | `L` | M2 — Power Workflows | Soft: `FEAT-03`, `FEAT-04` | `0 / 12` | _Unassigned_ |
 | `FEAT-06` | [Temporal Graphs & Animated Timeline Playback](./06-temporal-graphs-and-timeline.md) | ⬜ `Planned` | `P2` | `L` | M3 — Temporal & Collab | None | `0 / 10` | _Unassigned_ |
@@ -19,7 +19,7 @@
 | `FEAT-08` | [Rich Import/Export, Templates, Embeds & Developer API](./08-import-export-templates-and-api.md) | ⬜ `Planned` | `P2` | `L` | M4 — Ecosystem & Scale | `FEAT-01` | `0 / 14` | _Unassigned_ |
 | `FEAT-09` | [Scale, Performance Engine & Offline-First Resilience](./09-scale-performance-and-offline-resilience.md) | ⬜ `Planned` | `P1` | `XL` | M4 — Ecosystem & Scale | Soft: `FEAT-02` | `0 / 14` | _Unassigned_ |
 
-**Overall Roadmap Progress:** `1 / 9` features completed (`17 / 126` checklist items done)
+**Overall Roadmap Progress:** `2 / 9` features completed (`31 / 126` checklist items done)
 
 ---
 
@@ -109,3 +109,4 @@ Every feature in this roadmap MUST adhere to the core constraints established in
 | 2026-12-25 | All (`FEAT-01`–`FEAT-09`) | Initialized roadmap | Created detailed feature specs (`01`–`09`) and master status tracker. |
 | 2026-12-25 | `FEAT-01` | Updated auth spec | Switched login method to passwordless email magic links only with 30-day sessions. |
 | 2026-12-25 | `FEAT-01` | Implemented (`17 / 17`) | Shipped passwordless magic-link auth, 30-day sessions, RBAC, ShareModal, Workspaces, and full test coverage. |
+| 2026-12-25 | `FEAT-03` | Implemented (`14 / 14`) | Shipped Graph Analytics & Pathfinding engine (BFS/Dijkstra/Yen K-shortest paths, Degree/Betweenness/Harmonic Closeness/PageRank, Louvain communities + convex hulls, Tarjan bridges/articulation points, Ego-Network focus, duplicate detector, variable-radius Canvas 2D rendering, AnalyticsPanel, and benchmark unit tests). |
