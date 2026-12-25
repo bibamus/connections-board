@@ -16,6 +16,64 @@ export const connectionDirectionSchema = z.enum(['unidirectional', 'bidirectiona
 
 export const lineStyleSchema = z.enum(['solid', 'dashed', 'dotted']);
 
+export const graphRoleSchema = z.enum(['owner', 'editor', 'commenter', 'viewer']);
+
+export const inviteRoleSchema = z.enum(['editor', 'commenter', 'viewer']);
+
+export const linkAccessSchema = z.enum(['private', 'view', 'comment', 'edit']);
+
+export const workspaceRoleSchema = z.enum(['owner', 'admin', 'member']);
+
+export const requestMagicLinkSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address').max(255),
+  redirectTo: z.string().max(500).optional(),
+});
+
+export const verifyMagicLinkSchema = z.object({
+  token: z.string().trim().min(16, 'Invalid magic link token').max(256),
+});
+
+export const updateProfileSchema = z.object({
+  displayName: z.string().trim().min(1, 'Display name is required').max(80).optional(),
+  avatarUrl: z.string().url('Avatar must be a valid URL').nullable().optional(),
+  color: z
+    .string()
+    .regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a 6-digit hex code like #3b82f6')
+    .optional(),
+});
+
+export const updateGraphAccessSchema = z.object({
+  linkAccess: linkAccessSchema,
+});
+
+export const inviteGraphMemberSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address').max(255).optional(),
+  role: inviteRoleSchema.default('editor'),
+  expiresInHours: z.number().int().min(1).max(24 * 365).nullable().optional(),
+  maxUses: z.number().int().min(1).max(1000).nullable().optional(),
+});
+
+export const updateGraphMemberRoleSchema = z.object({
+  role: graphRoleSchema,
+});
+
+export const createWorkspaceSchema = z.object({
+  name: z.string().trim().min(1, 'Workspace name is required').max(100),
+  slug: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Slug can only contain lowercase letters, numbers, and hyphens')
+    .min(2)
+    .max(80)
+    .optional(),
+});
+
+export const addWorkspaceMemberSchema = z.object({
+  email: z.string().trim().email('Please enter a valid email address').max(255),
+  role: z.enum(['admin', 'member']).default('member'),
+});
+
 export const hexColorSchema = z
   .string()
   .regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a 6-digit hex code like #3b82f6');
@@ -72,11 +130,14 @@ export const createGraphSchema = z.object({
     .max(80)
     .optional(),
   seedStarterData: z.boolean().optional().default(true),
+  workspaceId: z.string().uuid().nullable().optional(),
+  linkAccess: linkAccessSchema.optional(),
 });
 
 export const updateGraphSchema = z.object({
   name: z.string().trim().min(1).max(120).optional(),
   description: z.string().max(1000).optional(),
+  workspaceId: z.string().uuid().nullable().optional(),
 });
 
 export const createPersonSchema = z.object({
@@ -421,3 +482,11 @@ export type UpdateConnectionInput = z.infer<typeof updateConnectionSchema>;
 export type CreatePersonPropertyDefInput = z.infer<typeof createPersonPropertyDefSchema>;
 export type UpdatePersonPropertyDefInput = z.infer<typeof updatePersonPropertyDefSchema>;
 export type ImportGraphInput = z.infer<typeof importGraphSchema>;
+export type RequestMagicLinkInput = z.infer<typeof requestMagicLinkSchema>;
+export type VerifyMagicLinkInput = z.infer<typeof verifyMagicLinkSchema>;
+export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
+export type UpdateGraphAccessInput = z.infer<typeof updateGraphAccessSchema>;
+export type InviteGraphMemberInput = z.infer<typeof inviteGraphMemberSchema>;
+export type UpdateGraphMemberRoleInput = z.infer<typeof updateGraphMemberRoleSchema>;
+export type CreateWorkspaceInput = z.infer<typeof createWorkspaceSchema>;
+export type AddWorkspaceMemberInput = z.infer<typeof addWorkspaceMemberSchema>;

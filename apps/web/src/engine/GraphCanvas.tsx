@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import type { Connection, ConnectionType, Person } from '@connections/shared';
+import { type Connection, type ConnectionType, type Person, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import {
@@ -709,7 +709,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             }
 
             // Quick-connect handle on hover (right edge)
-            if (isHovered && state.activeTool === 'select' && !draggingRef.current) {
+            if (
+              isHovered &&
+              state.activeTool === 'select' &&
+              !draggingRef.current &&
+              canEditGraph(currentGraph.currentUserRole)
+            ) {
               const hx = pos.x + NODE_RADIUS + 8;
               const hy = pos.y;
               ctx.beginPath();
@@ -861,8 +866,10 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
       if (e.button !== 0) return;
 
+      const editable = canEditGraph(currentGraph.currentUserRole);
+
       // Add Person tool
-      if (state.activeTool === 'add-person') {
+      if (state.activeTool === 'add-person' && editable) {
         const created = await realtimeClient.createPerson({
           name: `Person ${currentGraph.people.length + 1}`,
           description: '',
@@ -883,6 +890,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
       // Check connect handle on currently hovered person
       if (
+        editable &&
         state.activeTool === 'select' &&
         hitTestConnectHandle(worldPt, hoveredPersonIdRef.current, positions)
       ) {
@@ -898,7 +906,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions);
 
       // Connect tool or Shift+Drag from person -> draw connection
-      if (hitPerson && (state.activeTool === 'connect' || e.shiftKey)) {
+      if (editable && hitPerson && (state.activeTool === 'connect' || e.shiftKey)) {
         draggingRef.current = {
           kind: 'connect',
           sourcePersonId: hitPerson.id,
@@ -911,6 +919,10 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       if (hitPerson) {
         const pos = positions.get(hitPerson.id) ?? { x: hitPerson.x, y: hitPerson.y };
         state.selectPerson(hitPerson.id);
+        if (!editable) {
+          realtimeClient.emitSelection([hitPerson.id], [], null);
+          return;
+        }
         realtimeClient.emitSelection([hitPerson.id], [], hitPerson.id);
 
         // Cancel any ongoing layout animation on manual grab
@@ -1002,6 +1014,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       const state = useGraphStore.getState();
 
       if (
+        canEditGraph(currentGraph.currentUserRole) &&
         state.activeTool === 'select' &&
         hitTestConnectHandle(worldPt, hoveredPersonIdRef.current, positions)
       ) {
@@ -1088,7 +1101,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
     const handleDoubleClick = async (e: React.MouseEvent<HTMLCanvasElement>) => {
       const currentGraph = useGraphStore.getState().graph;
-      if (!currentGraph) return;
+      if (!currentGraph || !canEditGraph(currentGraph.currentUserRole)) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const worldPt = screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
       const positions = getEffectivePositions(currentGraph.people);

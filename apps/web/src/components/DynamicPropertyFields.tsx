@@ -8,6 +8,7 @@ interface DynamicPropertyFieldsProps {
   values: PropertyBag;
   onChange: (key: string, value: PropertyValue) => void;
   onBlurCommit?: (key: string, value: PropertyValue) => void;
+  readOnly?: boolean;
 }
 
 export function DynamicPropertyFields({
@@ -15,6 +16,7 @@ export function DynamicPropertyFields({
   values,
   onChange,
   onBlurCommit,
+  readOnly = false,
 }: DynamicPropertyFieldsProps) {
   const ordered = [...schema].sort((a, b) => a.sortOrder - b.sortOrder);
 
@@ -38,7 +40,9 @@ export function DynamicPropertyFields({
               <input
                 type="checkbox"
                 checked={checked}
+                disabled={readOnly}
                 onChange={(e) => {
+                  if (readOnly) return;
                   onChange(def.key, e.target.checked);
                   onBlurCommit?.(def.key, e.target.checked);
                 }}
@@ -60,7 +64,9 @@ export function DynamicPropertyFields({
               <select
                 className={ui.select}
                 value={strVal}
+                disabled={readOnly}
                 onChange={(e) => {
+                  if (readOnly) return;
                   const next = e.target.value || null;
                   onChange(def.key, next);
                   onBlurCommit?.(def.key, next);
@@ -94,8 +100,10 @@ export function DynamicPropertyFields({
                     <button
                       key={opt}
                       type="button"
+                      disabled={readOnly}
                       className={`${styles.optionChip} ${isSel ? styles.optionChipSelected : ''}`}
                       onClick={() => {
+                        if (readOnly) return;
                         const next = isSel
                           ? selected.filter((v) => v !== opt)
                           : [...selected, opt];
@@ -125,8 +133,9 @@ export function DynamicPropertyFields({
               <textarea
                 className={ui.textarea}
                 value={strVal}
-                onChange={(e) => onChange(def.key, e.target.value)}
-                onBlur={(e) => onBlurCommit?.(def.key, e.target.value || null)}
+                readOnly={readOnly}
+                onChange={(e) => !readOnly && onChange(def.key, e.target.value)}
+                onBlur={(e) => !readOnly && onBlurCommit?.(def.key, e.target.value || null)}
                 placeholder={`Enter ${def.label.toLowerCase()}...`}
               />
             </div>
@@ -147,11 +156,14 @@ export function DynamicPropertyFields({
                 type="number"
                 className={ui.input}
                 value={numStr}
+                readOnly={readOnly}
                 onChange={(e) => {
+                  if (readOnly) return;
                   const val = e.target.value === '' ? null : Number(e.target.value);
                   onChange(def.key, val);
                 }}
                 onBlur={(e) => {
+                  if (readOnly) return;
                   const val = e.target.value === '' ? null : Number(e.target.value);
                   onBlurCommit?.(def.key, val);
                 }}
@@ -174,7 +186,9 @@ export function DynamicPropertyFields({
                 type="date"
                 className={ui.input}
                 value={strVal}
+                disabled={readOnly}
                 onChange={(e) => {
+                  if (readOnly) return;
                   const next = e.target.value || null;
                   onChange(def.key, next);
                   onBlurCommit?.(def.key, next);
@@ -200,9 +214,10 @@ export function DynamicPropertyFields({
                   type="url"
                   className={ui.input}
                   value={strVal}
+                  readOnly={readOnly}
                   placeholder="https://..."
-                  onChange={(e) => onChange(def.key, e.target.value)}
-                  onBlur={(e) => onBlurCommit?.(def.key, e.target.value.trim() || null)}
+                  onChange={(e) => !readOnly && onChange(def.key, e.target.value)}
+                  onBlur={(e) => !readOnly && onBlurCommit?.(def.key, e.target.value.trim() || null)}
                 />
                 {validUrl && (
                   <a
@@ -234,9 +249,10 @@ export function DynamicPropertyFields({
               type="text"
               className={ui.input}
               value={strVal}
+              readOnly={readOnly}
               placeholder={`Enter ${def.label.toLowerCase()}...`}
-              onChange={(e) => onChange(def.key, e.target.value)}
-              onBlur={(e) => onBlurCommit?.(def.key, e.target.value.trim() || null)}
+              onChange={(e) => !readOnly && onChange(def.key, e.target.value)}
+              onBlur={(e) => !readOnly && onBlurCommit?.(def.key, e.target.value.trim() || null)}
             />
           </div>
         );

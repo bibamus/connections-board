@@ -13,7 +13,13 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Connection, Person, PropertyBag, PropertyValue } from '@connections/shared';
+import {
+  type Connection,
+  type Person,
+  type PropertyBag,
+  type PropertyValue,
+  canEditGraph,
+} from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { getInitials } from '../engine/geometry.js';
@@ -53,6 +59,8 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
 
   if (!open || !graph) return null;
 
+  const editable = canEditGraph(graph.currentUserRole);
+
   const selectedPerson = selectedPersonId
     ? graph.people.find((p) => p.id === selectedPersonId) ?? null
     : null;
@@ -64,6 +72,7 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
     return (
       <PersonInspector
         person={selectedPerson}
+        readOnly={!editable}
         onClose={() => setOpen(false)}
         onFocusPerson={onFocusPerson}
         onSelectConnection={(cid) => {
@@ -85,6 +94,7 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
     return (
       <ConnectionInspector
         connection={selectedConnection}
+        readOnly={!editable}
         onClose={() => setOpen(false)}
         onSelectPerson={(pid) => {
           selectPerson(pid);
@@ -122,18 +132,20 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
           </div>
         </div>
 
-        <GraphDescriptionField initialDescription={graph.description} />
+        <GraphDescriptionField initialDescription={graph.description} readOnly={!editable} />
 
         <div className={styles.section}>
           <div className={styles.sectionTitle}>
             <span>Connection Types Legend</span>
-            <button
-              type="button"
-              className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
-              onClick={() => openSchemaModal('connection-types')}
-            >
-              <Settings2 size={12} /> Manage
-            </button>
+            {editable && (
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
+                onClick={() => openSchemaModal('connection-types')}
+              >
+                <Settings2 size={12} /> Manage
+              </button>
+            )}
           </div>
           {graph.connectionTypes.map((ct) => {
             const active = filterTypeIds.includes(ct.id);
@@ -160,42 +172,50 @@ export function InspectorPanel({ onFocusPerson }: InspectorPanelProps) {
           })}
         </div>
 
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>Quick Actions</div>
-          <button
-            type="button"
-            className={`${ui.btn} ${ui.btnPrimary}`}
-            onClick={async () => {
-              const p = await realtimeClient.createPerson({
-                name: `Person ${graph.people.length + 1}`,
-                description: '',
-                tags: [],
-                properties: {},
-                avatarUrl: null,
-                pinned: false,
-              });
-              if (p) {
-                selectPerson(p.id);
-                onFocusPerson(p.id);
-              }
-            }}
-          >
-            <UserPlus size={14} /> Add Person
-          </button>
-          <button
-            type="button"
-            className={ui.btn}
-            onClick={() => openSchemaModal('connection-types')}
-          >
-            <Settings2 size={14} /> Configure Connection Types
-          </button>
-        </div>
+        {editable && (
+          <div className={styles.section}>
+            <div className={styles.sectionTitle}>Quick Actions</div>
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnPrimary}`}
+              onClick={async () => {
+                const p = await realtimeClient.createPerson({
+                  name: `Person ${graph.people.length + 1}`,
+                  description: '',
+                  tags: [],
+                  properties: {},
+                  avatarUrl: null,
+                  pinned: false,
+                });
+                if (p) {
+                  selectPerson(p.id);
+                  onFocusPerson(p.id);
+                }
+              }}
+            >
+              <UserPlus size={14} /> Add Person
+            </button>
+            <button
+              type="button"
+              className={ui.btn}
+              onClick={() => openSchemaModal('connection-types')}
+            >
+              <Settings2 size={14} /> Configure Connection Types
+            </button>
+          </div>
+        )}
       </div>
     </aside>
   );
 }
 
-function GraphDescriptionField({ initialDescription }: { initialDescription: string }) {
+function GraphDescriptionField({
+  initialDescription,
+  readOnly,
+}: {
+  initialDescription: string;
+  readOnly: boolean;
+}) {
   const [desc, setDesc] = useState(initialDescription);
   useEffect(() => setDesc(initialDescription), [initialDescription]);
 
@@ -205,10 +225,11 @@ function GraphDescriptionField({ initialDescription }: { initialDescription: str
       <textarea
         className={ui.textarea}
         value={desc}
+        readOnly={readOnly}
         placeholder="Add context about this people network..."
-        onChange={(e) => setDesc(e.target.value)}
+        onChange={(e) => !readOnly && setDesc(e.target.value)}
         onBlur={() => {
-          if (desc !== initialDescription) {
+          if (!readOnly && desc !== initialDescription) {
             void realtimeClient.updateGraph({ description: desc });
           }
         }}
@@ -219,6 +240,7 @@ function GraphDescriptionField({ initialDescription }: { initialDescription: str
 
 interface PersonInspectorProps {
   person: Person;
+  readOnly: boolean;
   onClose: () => void;
   onFocusPerson: (personId: string) => void;
   onSelectConnection: (connectionId: string) => void;
@@ -228,6 +250,7 @@ interface PersonInspectorProps {
 
 function PersonInspector({
   person,
+  readOnly,
   onClose,
   onSelectConnection,
   onOpenConnect,
@@ -296,14 +319,16 @@ function PersonInspector({
           <span>Person Details</span>
         </div>
         <div className={ui.row}>
-          <button
-            type="button"
-            className={`${ui.btn} ${ui.btnGhost} ${ui.btnIcon}`}
-            onClick={() => void realtimeClient.updatePerson(person.id, { pinned: !person.pinned })}
-            title={person.pinned ? 'Unpin position (allow physics)' : 'Pin position during physics'}
-          >
-            {person.pinned ? <PinOff size={15} /> : <Pin size={15} />}
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnGhost} ${ui.btnIcon}`}
+              onClick={() => void realtimeClient.updatePerson(person.id, { pinned: !person.pinned })}
+              title={person.pinned ? 'Unpin position (allow physics)' : 'Pin position during physics'}
+            >
+              {person.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+            </button>
+          )}
           <button
             type="button"
             className={`${ui.btn} ${ui.btnGhost} ${ui.btnIcon}`}
@@ -322,40 +347,44 @@ function PersonInspector({
             <input
               className={ui.input}
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              readOnly={readOnly}
+              onChange={(e) => !readOnly && setName(e.target.value)}
               onBlur={() => {
-                if (name.trim() && name.trim() !== person.name) {
+                if (!readOnly && name.trim() && name.trim() !== person.name) {
                   void realtimeClient.updatePerson(person.id, { name: name.trim() });
                 }
               }}
             />
           </div>
 
-          <div className={ui.field}>
-            <label className={ui.fieldLabel}>Avatar Color</label>
-            <div className={styles.swatches}>
-              {PERSON_COLORS.map((c) => (
-                <button
-                  key={c}
-                  type="button"
-                  className={`${styles.swatch} ${person.avatarColor === c ? styles.swatchActive : ''}`}
-                  style={{ background: c }}
-                  onClick={() => void realtimeClient.updatePerson(person.id, { avatarColor: c })}
-                  aria-label={`Set color ${c}`}
-                />
-              ))}
+          {!readOnly && (
+            <div className={ui.field}>
+              <label className={ui.fieldLabel}>Avatar Color</label>
+              <div className={styles.swatches}>
+                {PERSON_COLORS.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    className={`${styles.swatch} ${person.avatarColor === c ? styles.swatchActive : ''}`}
+                    style={{ background: c }}
+                    onClick={() => void realtimeClient.updatePerson(person.id, { avatarColor: c })}
+                    aria-label={`Set color ${c}`}
+                  />
+                ))}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className={ui.field}>
             <label className={ui.fieldLabel}>Description</label>
             <textarea
               className={ui.textarea}
               value={description}
+              readOnly={readOnly}
               placeholder="Bio, notes, or background..."
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => !readOnly && setDescription(e.target.value)}
               onBlur={() => {
-                if (description !== person.description) {
+                if (!readOnly && description !== person.description) {
                   void realtimeClient.updatePerson(person.id, { description });
                 }
               }}
@@ -368,38 +397,42 @@ function PersonInspector({
               {person.tags.map((tag) => (
                 <span key={tag} className={styles.tagPill}>
                   {tag}
-                  <button
-                    type="button"
-                    className={styles.tagRemove}
-                    onClick={() =>
-                      void realtimeClient.updatePerson(person.id, {
-                        tags: person.tags.filter((t) => t !== tag),
-                      })
-                    }
-                    aria-label={`Remove ${tag}`}
-                  >
-                    <X size={11} />
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className={styles.tagRemove}
+                      onClick={() =>
+                        void realtimeClient.updatePerson(person.id, {
+                          tags: person.tags.filter((t) => t !== tag),
+                        })
+                      }
+                      aria-label={`Remove ${tag}`}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
                 </span>
               ))}
             </div>
-            <div className={ui.row}>
-              <input
-                className={ui.input}
-                value={tagDraft}
-                placeholder="Add tag & press Enter..."
-                onChange={(e) => setTagDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addTag();
-                  }
-                }}
-              />
-              <button type="button" className={`${ui.btn} ${ui.btnSm}`} onClick={addTag}>
-                <Plus size={13} />
-              </button>
-            </div>
+            {!readOnly && (
+              <div className={ui.row}>
+                <input
+                  className={ui.input}
+                  value={tagDraft}
+                  placeholder="Add tag & press Enter..."
+                  onChange={(e) => setTagDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addTag();
+                    }
+                  }}
+                />
+                <button type="button" className={`${ui.btn} ${ui.btnSm}`} onClick={addTag}>
+                  <Plus size={13} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -408,17 +441,20 @@ function PersonInspector({
         <div className={styles.section}>
           <div className={styles.sectionTitle}>
             <span>Properties</span>
-            <button
-              type="button"
-              className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
-              onClick={onManageProperties}
-            >
-              <Settings2 size={12} /> Schema
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
+                onClick={onManageProperties}
+              >
+                <Settings2 size={12} /> Schema
+              </button>
+            )}
           </div>
           <DynamicPropertyFields
             schema={graph.personPropertyDefs}
             values={propsDraft}
+            readOnly={readOnly}
             onChange={(k, v) => setPropsDraft((prev) => ({ ...prev, [k]: v }))}
             onBlurCommit={commitProp}
           />
@@ -431,40 +467,44 @@ function PersonInspector({
                   <span>
                     <strong>{k}:</strong> {String(v)}
                   </span>
-                  <button
-                    type="button"
-                    className={styles.tagRemove}
-                    onClick={() => {
-                      const next = { ...propsDraft };
-                      delete next[k];
-                      setPropsDraft(next);
-                      void realtimeClient.updatePerson(person.id, { properties: { [k]: null } });
-                    }}
-                  >
-                    <X size={12} />
-                  </button>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className={styles.tagRemove}
+                      onClick={() => {
+                        const next = { ...propsDraft };
+                        delete next[k];
+                        setPropsDraft(next);
+                        void realtimeClient.updatePerson(person.id, { properties: { [k]: null } });
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
           )}
 
-          <form onSubmit={addAdHocProp} className={ui.row}>
-            <input
-              className={ui.input}
-              placeholder="Field"
-              value={adHocKey}
-              onChange={(e) => setAdHocKey(e.target.value)}
-            />
-            <input
-              className={ui.input}
-              placeholder="Value"
-              value={adHocVal}
-              onChange={(e) => setAdHocVal(e.target.value)}
-            />
-            <button type="submit" className={`${ui.btn} ${ui.btnSm}`} title="Add extra property">
-              <Plus size={13} />
-            </button>
-          </form>
+          {!readOnly && (
+            <form onSubmit={addAdHocProp} className={ui.row}>
+              <input
+                className={ui.input}
+                placeholder="Field"
+                value={adHocKey}
+                onChange={(e) => setAdHocKey(e.target.value)}
+              />
+              <input
+                className={ui.input}
+                placeholder="Value"
+                value={adHocVal}
+                onChange={(e) => setAdHocVal(e.target.value)}
+              />
+              <button type="submit" className={`${ui.btn} ${ui.btnSm}`} title="Add extra property">
+                <Plus size={13} />
+              </button>
+            </form>
+          )}
         </div>
 
         <hr className={ui.divider} />
@@ -472,14 +512,16 @@ function PersonInspector({
         <div className={styles.section}>
           <div className={styles.sectionTitle}>
             <span>Connections ({personConnections.length})</span>
-            <button
-              type="button"
-              className={`${ui.btn} ${ui.btnSm}`}
-              onClick={onOpenConnect}
-              disabled={graph.people.length < 2}
-            >
-              <Link2 size={12} /> Connect
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnSm}`}
+                onClick={onOpenConnect}
+                disabled={graph.people.length < 2}
+              >
+                <Link2 size={12} /> Connect
+              </button>
+            )}
           </div>
           {personConnections.length === 0 ? (
             <p className={ui.muted}>No connections yet.</p>
@@ -518,22 +560,25 @@ function PersonInspector({
         </div>
       </div>
 
-      <div className={styles.footer}>
-        <button
-          type="button"
-          className={`${ui.btn} ${ui.btnDanger}`}
-          style={{ width: '100%' }}
-          onClick={() => void realtimeClient.deletePerson(person.id)}
-        >
-          <Trash2 size={14} /> Delete Person
-        </button>
-      </div>
+      {!readOnly && (
+        <div className={styles.footer}>
+          <button
+            type="button"
+            className={`${ui.btn} ${ui.btnDanger}`}
+            style={{ width: '100%' }}
+            onClick={() => void realtimeClient.deletePerson(person.id)}
+          >
+            <Trash2 size={14} /> Delete Person
+          </button>
+        </div>
+      )}
     </aside>
   );
 }
 
 interface ConnectionInspectorProps {
   connection: Connection;
+  readOnly: boolean;
   onClose: () => void;
   onSelectPerson: (personId: string) => void;
   onManageTypes: () => void;
@@ -541,6 +586,7 @@ interface ConnectionInspectorProps {
 
 function ConnectionInspector({
   connection,
+  readOnly,
   onClose,
   onSelectPerson,
   onManageTypes,
@@ -613,18 +659,22 @@ function ConnectionInspector({
           <div className={ui.field}>
             <div className={ui.rowBetween}>
               <label className={ui.fieldLabel}>Connection Type</label>
-              <button
-                type="button"
-                className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
-                onClick={onManageTypes}
-              >
-                <Settings2 size={12} /> Edit Types
-              </button>
+              {!readOnly && (
+                <button
+                  type="button"
+                  className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
+                  onClick={onManageTypes}
+                >
+                  <Settings2 size={12} /> Edit Types
+                </button>
+              )}
             </div>
             <select
               className={ui.select}
               value={connection.typeId}
+              disabled={readOnly}
               onChange={(e) =>
+                !readOnly &&
                 void realtimeClient.updateConnection(connection.id, { typeId: e.target.value })
               }
             >
@@ -641,10 +691,12 @@ function ConnectionInspector({
             <div className={ui.grid2}>
               <button
                 type="button"
+                disabled={readOnly}
                 className={`${ui.btn} ${ui.btnSm} ${
                   connection.direction === 'bidirectional' ? ui.btnActive : ''
                 }`}
                 onClick={() =>
+                  !readOnly &&
                   void realtimeClient.updateConnection(connection.id, {
                     direction: 'bidirectional',
                   })
@@ -654,10 +706,12 @@ function ConnectionInspector({
               </button>
               <button
                 type="button"
+                disabled={readOnly}
                 className={`${ui.btn} ${ui.btnSm} ${
                   connection.direction === 'unidirectional' ? ui.btnActive : ''
                 }`}
                 onClick={() =>
+                  !readOnly &&
                   void realtimeClient.updateConnection(connection.id, {
                     direction: 'unidirectional',
                   })
@@ -666,7 +720,7 @@ function ConnectionInspector({
                 <ArrowRight size={13} /> Unidirectional
               </button>
             </div>
-            {connection.direction === 'unidirectional' && (
+            {!readOnly && connection.direction === 'unidirectional' && (
               <button
                 type="button"
                 className={`${ui.btn} ${ui.btnSm}`}
@@ -685,10 +739,11 @@ function ConnectionInspector({
             <textarea
               className={ui.textarea}
               value={description}
+              readOnly={readOnly}
               placeholder="General notes about this connection..."
-              onChange={(e) => setDescription(e.target.value)}
+              onChange={(e) => !readOnly && setDescription(e.target.value)}
               onBlur={() => {
-                if (description !== connection.description) {
+                if (!readOnly && description !== connection.description) {
                   void realtimeClient.updateConnection(connection.id, { description });
                 }
               }}
@@ -701,20 +756,24 @@ function ConnectionInspector({
         <div className={styles.section}>
           <div className={styles.sectionTitle}>
             <span>{connType?.name ?? 'Type'} Properties</span>
-            <button
-              type="button"
-              className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
-              onClick={onManageTypes}
-            >
-              <Plus size={12} /> Customize
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
+                onClick={onManageTypes}
+              >
+                <Plus size={12} /> Customize
+              </button>
+            )}
           </div>
 
           <DynamicPropertyFields
             schema={connType?.propertySchema ?? []}
             values={propsDraft}
+            readOnly={readOnly}
             onChange={(k, v) => setPropsDraft((prev) => ({ ...prev, [k]: v }))}
             onBlurCommit={(k, v) =>
+              !readOnly &&
               void realtimeClient.updateConnection(connection.id, {
                 properties: { [k]: v },
               })
@@ -723,16 +782,18 @@ function ConnectionInspector({
         </div>
       </div>
 
-      <div className={styles.footer}>
-        <button
-          type="button"
-          className={`${ui.btn} ${ui.btnDanger}`}
-          style={{ width: '100%' }}
-          onClick={() => void realtimeClient.deleteConnection(connection.id)}
-        >
-          <Trash2 size={14} /> Delete Connection
-        </button>
-      </div>
+      {!readOnly && (
+        <div className={styles.footer}>
+          <button
+            type="button"
+            className={`${ui.btn} ${ui.btnDanger}`}
+            style={{ width: '100%' }}
+            onClick={() => void realtimeClient.deleteConnection(connection.id)}
+          >
+            <Trash2 size={14} /> Delete Connection
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

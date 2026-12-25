@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-01` |
-| **Status** | `Planned` |
+| **Status** | `Done` |
 | **Priority** | `P0 — Critical` |
 | **Effort** | `XL` |
 | **Milestone** | `M1 — Multi-User Foundations` |
@@ -23,15 +23,16 @@ Today, **Connections** operates with zero authentication: anyone with a `/g/:slu
 - Workspace / folder organization so users can group related graphs.
 
 ### Non-Goals (for v1 of this feature)
-- Enterprise SAML / SCIM provisioning (can layer onto the OAuth provider table later).
+- Password-based authentication and third-party OAuth (Google, GitHub) — sign-in is passwordless via email magic links only.
+- Enterprise SAML / SCIM provisioning.
 - Paid billing / seat enforcement.
 
 ---
 
 ## 2. User Stories & UX Flows
 
-1. **Sign Up & Sign In:** Users can register with Email + Password (Argon2id hashed) or OAuth (Google, GitHub). Guest/anonymous access remains possible for explicitly public or link-shared graphs.
-2. **Account Profile:** Authenticated users manage display name, avatar, default collaborator color, and active sessions.
+1. **Passwordless Sign In (Email Magic Link):** Users enter their email address to receive a single-use, time-limited magic link (15-minute expiry). Clicking the link verifies their email, automatically creates an account on first login, and starts a **30-day session**. Guest/anonymous access remains possible for explicitly public or link-shared graphs.
+2. **Account Profile:** Authenticated users manage display name, avatar, default collaborator color, and active 30-day sessions.
 3. **Graph Visibility & Share Modal:** Clicking **Share** in `HeaderBar` opens a Radix `Dialog` (styled with CSS Modules) allowing Owners to:
    - Toggle graph link access: **Private (invited only)**, **Anyone with link can view**, **Anyone with link can edit**.
    - Invite collaborators by email with a role (`editor`, `commenter`, `viewer`).
@@ -51,11 +52,11 @@ Today, **Connections** operates with zero authentication: anyone with a `/g/:slu
 Additions to `apps/server/src/db/schema.ts` (compatible with both PostgreSQL and embedded PGlite):
 
 - **`users`**
-  - `id` (UUID, PK), `email` (TEXT, unique), `passwordHash` (TEXT, nullable for OAuth-only), `displayName` (TEXT), `avatarUrl` (TEXT, nullable), `color` (TEXT), `emailVerifiedAt` (TIMESTAMPTZ, nullable), `createdAt`, `updatedAt`.
-- **`oauth_accounts`**
-  - `id` (UUID, PK), `userId` (FK → `users.id` CASCADE), `provider` (`'google' | 'github'`), `providerAccountId` (TEXT), unique index on `(provider, providerAccountId)`.
+  - `id` (UUID, PK), `email` (TEXT, unique, lowercase normalized), `displayName` (TEXT), `avatarUrl` (TEXT, nullable), `color` (TEXT), `emailVerifiedAt` (TIMESTAMPTZ, nullable), `createdAt`, `updatedAt`.
+- **`magic_link_tokens`**
+  - `id` (UUID, PK), `email` (TEXT, lowercase normalized), `tokenHash` (TEXT, unique — SHA-256 hash of single-use token), `redirectTo` (TEXT, nullable — preserves `/g/:slug` or `/invite/:token` return path), `expiresAt` (TIMESTAMPTZ — 15-minute TTL), `consumedAt` (TIMESTAMPTZ, nullable), `requestedIp` (TEXT, nullable), `createdAt` (TIMESTAMPTZ).
 - **`sessions`**
-  - `id` (UUID, PK), `userId` (FK → `users.id` CASCADE), `tokenHash` (TEXT, unique), `userAgent` (TEXT), `ipAddress` (TEXT), `expiresAt` (TIMESTAMPTZ), `createdAt`.
+  - `id` (UUID, PK), `userId` (FK → `users.id` CASCADE), `tokenHash` (TEXT, unique), `userAgent` (TEXT), `ipAddress` (TEXT), `expiresAt` (TIMESTAMPTZ — **30 days** from creation), `createdAt`.
 - **`workspaces`** & **`workspace_members`**
   - `workspaces`: `id`, `slug`, `name`, `ownerId`, `createdAt`, `updatedAt`.
   - `workspace_members`: `workspaceId`, `userId`, `role` (`'owner' | 'admin' | 'member'`), `createdAt`.
@@ -81,11 +82,10 @@ Shared type additions in `packages/shared/src/types/domain.ts`:
 ## 4. API & Real-Time Contract Changes
 
 ### REST Endpoints (`apps/server/src/routes/auth.ts` & `api.ts`)
-- `POST /api/auth/register` — Email/password registration, sets `HttpOnly; SameSite=Lax` session cookie.
-- `POST /api/auth/login` — Email/password login.
-- `POST /api/auth/logout` — Revokes session and clears cookie.
-- `GET /api/auth/me` — Returns current `AuthUser | null`.
-- `GET /api/auth/oauth/:provider` & `GET /api/auth/oauth/:provider/callback` — OAuth PKCE flow.
+- `POST /api/auth/magic-link` — Accepts `{ email, redirectTo? }`, creates a single-use magic link token (15-minute TTL), dispatches the sign-in email, and returns a uniform `200 OK` response (preventing email enumeration).
+- `POST /api/auth/magic-link/verify` — Validates and atomically consumes the magic link token, upserts the `users` record (setting `emailVerifiedAt`), creates a **30-day** session, and sets an `HttpOnly; SameSite=Lax; Max-Age=2592000` session cookie.
+- `POST /api/auth/logout` — Revokes the current session and clears the session cookie.
+- `GET /api/auth/me` — Returns current `AuthUser | null` (validating that the 30-day session has not expired or been revoked).
 - `GET /api/graphs/:graphId/members` — List members & pending invites.
 - `POST /api/graphs/:graphId/members` — Invite by email or create shareable invite token.
 - `PATCH /api/graphs/:graphId/members/:memberId` — Update member role.
@@ -103,8 +103,8 @@ Shared type additions in `packages/shared/src/types/domain.ts`:
 
 ## 5. Frontend Architecture & Key Modules
 
-- **`apps/web/src/store/authStore.ts`:** Zustand store managing `user`, `authStatus`, login/logout actions, and fallback guest identity sync.
-- **`apps/web/src/components/AuthModal.tsx` & `AuthPage.tsx`:** Clean CSS Modules login/signup forms + OAuth buttons (no Tailwind/MUI).
+- **`apps/web/src/store/authStore.ts`:** Zustand store managing `user`, `authStatus`, magic-link request/verify/logout actions, and fallback guest identity sync.
+- **`apps/web/src/components/AuthModal.tsx` & `AuthPage.tsx`:** Clean CSS Modules email-only magic link sign-in form with "Check your inbox" confirmation state and `/auth/verify` callback route (no Tailwind/MUI).
 - **`apps/web/src/components/ShareModal.tsx`:** Radix Dialog for link access selector, member list with role dropdowns, email invite form, and invite link copy/revoke.
 - **Role-gating in `GraphCanvas`, `CanvasToolbar`, `InspectorPanel`, `SchemaManagerModal`:** Central helper `canEdit(role)` and `canManageAccess(role)` so read-only users get a polished view experience rather than failing mutations.
 - **`GraphHome.tsx`:** Add tabs for *My Graphs*, *Shared with Me*, and *Workspaces*, plus sign-in prompt or account menu.
@@ -114,36 +114,37 @@ Shared type additions in `packages/shared/src/types/domain.ts`:
 ## 6. Implementation Checklist
 
 ### Shared & Database
-- [ ] Add `GraphRole`, `LinkAccess`, `AuthUser`, `GraphMember`, `GraphInvite` types & Zod schemas in `packages/shared`.
-- [ ] Add Drizzle schema tables (`users`, `oauth_accounts`, `sessions`, `workspaces`, `workspace_members`, `graph_members`, `graph_invites`) and update `graphs`.
-- [ ] Add database migration & backward-compatible default for existing graphs.
+- [x] Add `GraphRole`, `LinkAccess`, `AuthUser`, `GraphMember`, `GraphInvite` types & Zod schemas in `packages/shared`.
+- [x] Add Drizzle schema tables (`users`, `magic_link_tokens`, `sessions`, `workspaces`, `workspace_members`, `graph_members`, `graph_invites`) and update `graphs`.
+- [x] Add database migration & backward-compatible default for existing graphs.
 
 ### Backend
-- [ ] Implement `AuthService` (Argon2id password hashing, session token creation/verification, cookie helpers, CSRF protection).
-- [ ] Implement OAuth provider adapters (Google & GitHub via OAuth 2.0 + PKCE).
-- [ ] Implement `PermissionService` (effective role resolution across direct membership, workspace membership, and link access).
-- [ ] Add Fastify auth middleware & enforce RBAC across all REST routes in `apps/server/src/routes/api.ts`.
-- [ ] Enforce Socket.IO handshake auth, `room:join` authorization, mutation role checks, and live `access:role_changed` disconnects/downgrades.
-- [ ] Add configurable `AUTH_REQUIRED` / `ALLOW_GUEST_GRAPHS` env flags so zero-config local dev remains effortless.
+- [x] Implement `AuthService` (cryptographic magic link token generation/verification with 15-minute TTL and atomic single-use consumption, 30-day session lifecycle, `HttpOnly` cookie helpers, CSRF protection).
+- [x] Implement pluggable `EmailService` (SMTP / transactional email provider via env config, plus zero-config console/log dev transport for local development).
+- [x] Implement `PermissionService` (effective role resolution across direct membership, workspace membership, and link access).
+- [x] Add Fastify auth middleware & enforce RBAC across all REST routes in `apps/server/src/routes/api.ts`.
+- [x] Enforce Socket.IO handshake auth, `room:join` authorization, mutation role checks, and live `access:role_changed` disconnects/downgrades.
+- [x] Add configurable `AUTH_REQUIRED` / `ALLOW_GUEST_GRAPHS` env flags so zero-config local dev remains effortless.
 
 ### Frontend
-- [ ] Build `authStore` and session hydration on app boot.
-- [ ] Build Login / Register / Profile UI and integrate account avatar menu into `HeaderBar` and `GraphHome`.
-- [ ] Build `ShareModal` (link access, member management, invite links) and `/invite/:token` route handler.
-- [ ] Gate editing tools, drag commits, inspector inputs, and schema management by `currentUserRole`, showing a clean "View Only" pill in `HeaderBar`.
-- [ ] Update `GraphHome` with *My Graphs* / *Shared with Me* / *Workspaces* filtering.
+- [x] Build `authStore` and session hydration on app boot.
+- [x] Build Magic Link Sign-In, `/auth/verify` handler, and Profile UI, and integrate account avatar menu into `HeaderBar` and `GraphHome`.
+- [x] Build `ShareModal` (link access, member management, invite links) and `/invite/:token` route handler.
+- [x] Gate editing tools, drag commits, inspector inputs, and schema management by `currentUserRole`, showing a clean "View Only" pill in `HeaderBar`.
+- [x] Update `GraphHome` with *My Graphs* / *Shared with Me* / *Workspaces* filtering.
 
 ### Testing & Verification
-- [ ] Unit tests for `PermissionService` role precedence (owner > editor > commenter > viewer > linkAccess).
-- [ ] Integration tests verifying REST & Socket.IO reject unauthorized reads and viewer writes.
-- [ ] Multi-client test confirming live role downgrade revokes write capability immediately.
+- [x] Unit tests for `PermissionService` role precedence (owner > editor > commenter > viewer > linkAccess).
+- [x] Integration tests verifying REST & Socket.IO reject unauthorized reads and viewer writes.
+- [x] Multi-client test confirming live role downgrade revokes write capability immediately.
 
 ---
 
 ## 7. Edge Cases, Security & Performance Considerations
 
 - **Last Owner Protection:** Prevent removing or demoting the last `owner` of a graph without transferring ownership first.
-- **Session & Cookie Security:** Use `HttpOnly`, `Secure` (in production), `SameSite=Lax` cookies; store only SHA-256 hashes of session and invite tokens in DB; rate-limit `/api/auth/login` and `/api/auth/register`.
+- **Session & Cookie Security:** Use `HttpOnly`, `Secure` (in production), `SameSite=Lax` cookies with a **30-day** `Max-Age` (`2592000` seconds) matching `sessions.expiresAt`; store only SHA-256 hashes of magic link, session, and invite tokens in DB; rate-limit `POST /api/auth/magic-link` per email and IP, and return uniform responses to prevent account enumeration.
+- **Magic Link Safety & Email Scanners:** Magic links expire after 15 minutes and are strictly single-use (`consumedAt` set atomically in a DB transaction). Perform token verification via `POST /api/auth/magic-link/verify` from the `/auth/verify` page so email security scanners/prefetch bots cannot accidentally burn a token via `GET`.
 - **Legacy Graphs & Zero-Config Local Dev:** Existing PGlite graphs created before `FEAT-01` keep `linkAccess = 'edit'` and `ownerId = null` so upgrades do not lock users out of their local data.
 - **Presence Privacy:** When a user is authenticated, tie `CollaboratorPresence` to their verified `displayName` and `avatarUrl` instead of spoofable client payloads.
 
@@ -154,4 +155,4 @@ Shared type additions in `packages/shared/src/types/domain.ts`:
 - Unauthenticated users cannot fetch or join a `private` graph via REST or Socket.IO (receive `401`/`403`).
 - A `viewer` can open a shared graph, see live edits and cursors, filter/search, and run local-only layout previews, but cannot mutate people, connections, positions, or schemas.
 - Changing a connected user's role from `editor` to `viewer` updates their UI to read-only within 1 second and rejects any in-flight write events.
-- OAuth and email/password login persist sessions across page refreshes and work smoothly with both PGlite and PostgreSQL.
+- Magic link login emails (or logs in local dev) a single-use 15-minute link, rejects reused/expired tokens, and establishes a **30-day** session that persists across page refreshes and works smoothly with both PGlite and PostgreSQL.

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiClient } from './api/client.js';
+import { canEditGraph } from '@connections/shared';
+import { ApiError, apiClient } from './api/client.js';
 import { useGraphStore } from './store/graphStore.js';
+import { useAuthStore } from './store/authStore.js';
 import { realtimeClient } from './realtime/socketClient.js';
 import { GraphCanvas, type GraphCanvasHandle } from './engine/GraphCanvas.js';
 import { GraphHome } from './components/GraphHome.js';
@@ -9,18 +11,47 @@ import { CanvasToolbar } from './components/CanvasToolbar.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
 import { SchemaManagerModal } from './components/SchemaManagerModal.js';
 import { QuickConnectModal } from './components/QuickConnectModal.js';
+import { ShareModal } from './components/ShareModal.js';
+import { AuthModal } from './components/AuthModal.js';
+import { AuthPage } from './components/AuthPage.js';
+import { AuthVerifyPage } from './components/AuthVerifyPage.js';
+import { InviteAcceptPage } from './components/InviteAcceptPage.js';
+import { ProfileModal } from './components/ProfileModal.js';
 import { ToastStack } from './components/ToastStack.js';
 import ui from './components/ui.module.css';
 import styles from './App.module.css';
 
-function getSlugFromLocation(): string | null {
-  const match = window.location.pathname.match(/^\/g\/([^/]+)\/?$/);
-  return match?.[1] ? decodeURIComponent(match[1]) : null;
+type AppRoute =
+  | { kind: 'home' }
+  | { kind: 'graph'; slug: string }
+  | { kind: 'auth'; redirectTo?: string }
+  | { kind: 'auth-verify'; token: string | null }
+  | { kind: 'invite'; token: string };
+
+function parseLocation(): AppRoute {
+  const path = window.location.pathname;
+  const search = new URLSearchParams(window.location.search);
+
+  if (path === '/auth/verify' || path === '/auth/verify/') {
+    return { kind: 'auth-verify', token: search.get('token') };
+  }
+  if (path === '/auth' || path === '/login') {
+    return { kind: 'auth', redirectTo: search.get('redirectTo') ?? undefined };
+  }
+  const inviteMatch = path.match(/^\/invite\/([^/]+)\/?$/);
+  if (inviteMatch?.[1]) {
+    return { kind: 'invite', token: decodeURIComponent(inviteMatch[1]) };
+  }
+  const graphMatch = path.match(/^\/g\/([^/]+)\/?$/);
+  if (graphMatch?.[1]) {
+    return { kind: 'graph', slug: decodeURIComponent(graphMatch[1]) };
+  }
+  return { kind: 'home' };
 }
 
 export function App() {
-  const [routeSlug, setRouteSlug] = useState<string | null>(() => getSlugFromLocation());
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [route, setRoute] = useState<AppRoute>(() => parseLocation());
+  const [loadError, setLoadError] = useState<{ status?: number; message: string } | null>(null);
   const [zoomPercent, setZoomPercent] = useState(100);
 
   const canvasRef = useRef<GraphCanvasHandle | null>(null);
@@ -28,6 +59,17 @@ export function App() {
   const graph = useGraphStore((s) => s.graph);
   const theme = useGraphStore((s) => s.theme);
   const setSnapshot = useGraphStore((s) => s.setSnapshot);
+  const accessRevokedReason = useGraphStore((s) => s.accessRevokedReason);
+  const setAccessRevokedReason = useGraphStore((s) => s.setAccessRevokedReason);
+
+  const hydrateAuth = useAuthStore((s) => s.hydrate);
+  const authUser = useAuthStore((s) => s.user);
+  const authStatus = useAuthStore((s) => s.authStatus);
+  const openAuthModal = useAuthStore((s) => s.openAuthModal);
+
+  useEffect(() => {
+    void hydrateAuth();
+  }, [hydrateAuth]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -35,25 +77,31 @@ export function App() {
 
   const navigate = useCallback((path: string) => {
     window.history.pushState({}, '', path);
-    setRouteSlug(getSlugFromLocation());
+    setRoute(parseLocation());
   }, []);
 
   useEffect(() => {
-    const onPopState = () => setRouteSlug(getSlugFromLocation());
+    const onPopState = () => setRoute(parseLocation());
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Load graph & join Socket.IO room when routeSlug changes
+  const routeSlug = route.kind === 'graph' ? route.slug : null;
+
+  // Load graph & join Socket.IO room when routeSlug or auth user changes
   useEffect(() => {
     if (!routeSlug) {
       realtimeClient.leaveGraph();
       setLoadError(null);
+      setAccessRevokedReason(null);
       return;
     }
 
+    if (authStatus === 'loading') return;
+
     let cancelled = false;
     setLoadError(null);
+    setAccessRevokedReason(null);
 
     void apiClient
       .getGraphBySlug(routeSlug)
@@ -64,15 +112,19 @@ export function App() {
       })
       .catch((err) => {
         if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : 'Graph not found');
+        if (err instanceof ApiError) {
+          setLoadError({ status: err.status, message: err.message });
+        } else {
+          setLoadError({ message: err instanceof Error ? err.message : 'Graph not found' });
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [routeSlug, setSnapshot]);
+  }, [routeSlug, authUser?.id, authStatus, setSnapshot, setAccessRevokedReason]);
 
-  // Global workspace keyboard shortcuts
+  // Global workspace keyboard shortcuts (role-gated for edits)
   useEffect(() => {
     if (!routeSlug) return;
 
@@ -86,6 +138,7 @@ export function App() {
       if (inInput) return;
 
       const state = useGraphStore.getState();
+      const editable = canEditGraph(state.graph?.currentUserRole);
 
       if (e.key === 'Escape') {
         state.setActiveTool('select');
@@ -94,15 +147,15 @@ export function App() {
         realtimeClient.emitSelection([], [], null);
       } else if (e.key === '1') {
         state.setActiveTool('select');
-      } else if (e.key === '2') {
+      } else if (e.key === '2' && editable) {
         state.setActiveTool('add-person');
-      } else if (e.key === '3') {
+      } else if (e.key === '3' && editable) {
         state.setActiveTool('connect');
-      } else if (e.key.toLowerCase() === 'p') {
+      } else if (e.key.toLowerCase() === 'p' && editable) {
         state.setPhysicsEnabled(!state.physicsEnabled);
       } else if (e.key.toLowerCase() === 'f') {
         canvasRef.current?.fitToScreen();
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && editable) {
         if (state.selectedConnectionId) {
           void realtimeClient.deleteConnection(state.selectedConnectionId);
         } else if (state.selectedPersonId) {
@@ -115,23 +168,84 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [routeSlug]);
 
+  if (route.kind === 'auth') {
+    return (
+      <>
+        <AuthPage redirectTo={route.redirectTo} onNavigate={navigate} />
+        <ToastStack />
+      </>
+    );
+  }
+
+  if (route.kind === 'auth-verify') {
+    return (
+      <>
+        <AuthVerifyPage token={route.token} onNavigate={navigate} />
+        <ToastStack />
+      </>
+    );
+  }
+
+  if (route.kind === 'invite') {
+    return (
+      <>
+        <InviteAcceptPage token={route.token} onNavigate={navigate} />
+        <ToastStack />
+      </>
+    );
+  }
+
   if (!routeSlug) {
     return (
       <>
         <GraphHome onOpenGraph={(slug) => navigate(`/g/${encodeURIComponent(slug)}`)} />
+        <AuthModal onNavigate={navigate} />
+        <ProfileModal />
         <ToastStack />
       </>
+    );
+  }
+
+  if (accessRevokedReason) {
+    return (
+      <div className={styles.loadingScreen}>
+        <h2>Access Changed</h2>
+        <p>{accessRevokedReason}</p>
+        <div className={ui.row}>
+          <button
+            type="button"
+            className={`${ui.btn} ${ui.btnPrimary}`}
+            onClick={() => navigate('/')}
+          >
+            Back to All Graphs
+          </button>
+        </div>
+        <AuthModal onNavigate={navigate} />
+        <ToastStack />
+      </div>
     );
   }
 
   if (loadError) {
     return (
       <div className={styles.loadingScreen}>
-        <h2>Could not open graph</h2>
-        <p>{loadError}</p>
-        <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={() => navigate('/')}>
-          Back to All Graphs
-        </button>
+        <h2>{loadError.status === 401 ? 'Sign in required' : 'Could not open graph'}</h2>
+        <p>{loadError.message}</p>
+        <div className={ui.row}>
+          {loadError.status === 401 && !authUser && (
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnPrimary}`}
+              onClick={() => openAuthModal(`/g/${encodeURIComponent(routeSlug)}`)}
+            >
+              Sign In with Magic Link
+            </button>
+          )}
+          <button type="button" className={ui.btn} onClick={() => navigate('/')}>
+            Back to All Graphs
+          </button>
+        </div>
+        <AuthModal onNavigate={navigate} />
         <ToastStack />
       </div>
     );
@@ -169,6 +283,9 @@ export function App() {
 
       <SchemaManagerModal />
       <QuickConnectModal />
+      <ShareModal />
+      <AuthModal onNavigate={navigate} />
+      <ProfileModal />
       <ToastStack />
     </div>
   );

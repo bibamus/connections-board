@@ -388,4 +388,4 @@ A prominent toggle in the toolbar (**Physics: ON / OFF**) plus an expandable **P
 3. **Auto-Sort Sync Scope:** Running an Auto-Sort layout broadcasts and commits the newly computed positions to all collaborators by default (with optional local-only preview).
 
 ### Post-MVP Phase 1 (Planned Next)
-- User accounts (sign-up/login/OAuth), workspace ownership, and role-based permissions (viewer/editor/owner) per graph.
+- User accounts (passwordless email magic-link login with 30-day sessions), workspace ownership, and role-based permissions (viewer/editor/owner) per graph.

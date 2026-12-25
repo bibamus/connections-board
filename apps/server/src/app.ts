@@ -2,26 +2,75 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import cors from '@fastify/cors';
 import { createDatabase, type DatabaseHandle } from './db/index.js';
 import { GraphService } from './services/graphService.js';
+import { EmailService, type EmailTransport } from './services/emailService.js';
+import { AuthService } from './services/authService.js';
+import { PermissionService, type PermissionConfig } from './services/permissionService.js';
+import { WorkspaceService } from './services/workspaceService.js';
 import { RealtimeGateway } from './realtime/socketServer.js';
+import { registerAuthRoutes } from './routes/auth.js';
 import { registerApiRoutes } from './routes/api.js';
 
 export interface CreateAppOptions {
   databaseUrl?: string;
   clientOrigin?: string;
+  appUrl?: string;
   logger?: boolean;
+  authRequired?: boolean;
+  allowGuestGraphs?: boolean;
+  cookieSecure?: boolean;
+  exposeDevMagicLink?: boolean;
+  emailTransport?: EmailTransport;
+  rateLimitMaxPerEmail?: number;
+  rateLimitMaxPerIp?: number;
 }
 
 export interface AppInstance {
   fastify: FastifyInstance;
   realtime: RealtimeGateway;
   graphService: GraphService;
+  authService: AuthService;
+  permissionService: PermissionService;
+  workspaceService: WorkspaceService;
+  emailService: EmailService;
   dbHandle: DatabaseHandle;
   close: () => Promise<void>;
 }
 
+function parseBoolEnv(val: string | undefined, fallback: boolean): boolean {
+  if (val === undefined) return fallback;
+  return val.toLowerCase() === 'true' || val === '1';
+}
+
 export async function createApp(options: CreateAppOptions = {}): Promise<AppInstance> {
   const clientOrigin = options.clientOrigin ?? process.env.CLIENT_ORIGIN ?? '*';
+  const defaultAppUrl =
+    options.appUrl ??
+    process.env.APP_URL ??
+    (clientOrigin !== '*' ? clientOrigin.split(',')[0]?.trim() : undefined) ??
+    'http://localhost:5173';
+
+  const authRequired = options.authRequired ?? parseBoolEnv(process.env.AUTH_REQUIRED, false);
+  const allowGuestGraphs =
+    options.allowGuestGraphs ?? parseBoolEnv(process.env.ALLOW_GUEST_GRAPHS, !authRequired);
+  const cookieSecure =
+    options.cookieSecure ?? parseBoolEnv(process.env.COOKIE_SECURE, process.env.NODE_ENV === 'production');
+
+  const permissionConfig: PermissionConfig = {
+    authRequired,
+    allowGuestGraphs,
+    appUrl: defaultAppUrl,
+  };
+
   const dbHandle = await createDatabase(options.databaseUrl);
+  const emailService = new EmailService(options.emailTransport);
+  const authService = new AuthService(dbHandle.db, emailService, {
+    appUrl: defaultAppUrl,
+    exposeDevMagicLink: options.exposeDevMagicLink,
+    rateLimitMaxPerEmail: options.rateLimitMaxPerEmail,
+    rateLimitMaxPerIp: options.rateLimitMaxPerIp,
+  });
+  const permissionService = new PermissionService(dbHandle.db, emailService, permissionConfig);
+  const workspaceService = new WorkspaceService(dbHandle.db);
   const graphService = new GraphService(dbHandle.db);
 
   const fastify = Fastify({
@@ -33,13 +82,28 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     credentials: true,
   });
 
-  const realtime = new RealtimeGateway(fastify.server, graphService, clientOrigin);
-  registerApiRoutes(fastify, graphService, realtime);
+  const realtime = new RealtimeGateway(
+    fastify.server,
+    graphService,
+    authService,
+    permissionService,
+    clientOrigin,
+  );
+
+  registerAuthRoutes(fastify, authService, workspaceService, permissionConfig, {
+    clientOrigin,
+    cookieSecure,
+  });
+  registerApiRoutes(fastify, graphService, permissionService, workspaceService, realtime);
 
   return {
     fastify,
     realtime,
     graphService,
+    authService,
+    permissionService,
+    workspaceService,
+    emailService,
     dbHandle,
     close: async () => {
       await realtime.io.close();

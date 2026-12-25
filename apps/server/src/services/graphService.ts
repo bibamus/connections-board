@@ -9,9 +9,11 @@ import {
   type CreatePersonInput,
   type CreatePersonPropertyDefInput,
   type DeleteConnectionTypeOptions,
+  type GraphRole,
   type GraphSnapshot,
   type GraphSummary,
   type ImportGraphInput,
+  type LinkAccess,
   type NodePositionUpdate,
   type Person,
   type PersonPropertyDef,
@@ -21,15 +23,18 @@ import {
   type UpdateGraphInput,
   type UpdatePersonInput,
   type UpdatePersonPropertyDefInput,
+  GRAPH_ROLE_RANK,
   validatePropertiesAgainstSchema,
 } from '@connections/shared';
 import type { AppDatabase } from '../db/index.js';
 import {
   connectionTypes,
   connections,
+  graphMembers,
   graphs,
   people,
   personPropertyDefs,
+  workspaceMembers,
 } from '../db/schema.js';
 import { seedGraphStarterTypesAndProps } from '../db/seed.js';
 import { AppError, isPgUniqueViolation } from './errors.js';
@@ -161,7 +166,17 @@ export class GraphService {
     });
   }
 
-  async listGraphs(): Promise<GraphSummary[]> {
+  async listGraphs(options?: {
+    userId?: string | null;
+    scope?: 'all' | 'mine' | 'shared' | 'workspace';
+    workspaceId?: string | null;
+    authRequired?: boolean;
+  }): Promise<GraphSummary[]> {
+    const userId = options?.userId ?? null;
+    const scope = options?.scope ?? 'all';
+    const workspaceId = options?.workspaceId ?? null;
+    const authRequired = options?.authRequired ?? false;
+
     const graphRows = await this.db.select().from(graphs).orderBy(desc(graphs.updatedAt));
     const peopleCounts = await this.db
       .select({ graphId: people.graphId, count: sql<number>`count(*)::int` })
@@ -175,20 +190,82 @@ export class GraphService {
     const pMap = new Map(peopleCounts.map((r) => [r.graphId, Number(r.count)]));
     const cMap = new Map(connCounts.map((r) => [r.graphId, Number(r.count)]));
 
-    return graphRows.map((g) => ({
-      id: g.id,
-      slug: g.slug,
-      name: g.name,
-      description: g.description,
-      revision: Number(g.revision),
-      peopleCount: pMap.get(g.id) ?? 0,
-      connectionsCount: cMap.get(g.id) ?? 0,
-      createdAt: toIso(g.createdAt),
-      updatedAt: toIso(g.updatedAt),
-    }));
+    const directRoleMap = new Map<string, GraphRole>();
+    const wsRoleMap = new Map<string, GraphRole>();
+
+    if (userId) {
+      const directRows = await this.db
+        .select({ graphId: graphMembers.graphId, role: graphMembers.role })
+        .from(graphMembers)
+        .where(eq(graphMembers.userId, userId));
+      for (const r of directRows) {
+        directRoleMap.set(r.graphId, r.role);
+      }
+
+      const wsRows = await this.db
+        .select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .where(eq(workspaceMembers.userId, userId));
+      for (const r of wsRows) {
+        wsRoleMap.set(r.workspaceId, r.role === 'owner' ? 'owner' : 'editor');
+      }
+    }
+
+    const results: GraphSummary[] = [];
+
+    for (const g of graphRows) {
+      const isOwner = Boolean(userId && g.ownerId === userId);
+      const directRole = directRoleMap.get(g.id) ?? null;
+      const wsRole = g.workspaceId ? (wsRoleMap.get(g.workspaceId) ?? null) : null;
+      const isLegacyUnowned = !g.ownerId && g.linkAccess === 'edit' && !authRequired;
+
+      let effectiveRole: GraphRole | null = null;
+      if (isOwner) effectiveRole = 'owner';
+      if (directRole && (!effectiveRole || GRAPH_ROLE_RANK[directRole] > GRAPH_ROLE_RANK[effectiveRole])) {
+        effectiveRole = directRole;
+      }
+      if (wsRole && (!effectiveRole || GRAPH_ROLE_RANK[wsRole] > GRAPH_ROLE_RANK[effectiveRole])) {
+        effectiveRole = wsRole;
+      }
+      if (!effectiveRole && isLegacyUnowned) {
+        effectiveRole = 'owner';
+      }
+
+      // Only list graphs the user has an explicit relationship with, or legacy unowned graphs in local dev
+      if (!effectiveRole) continue;
+
+      if (scope === 'mine') {
+        if (!isOwner && !(isLegacyUnowned && !userId)) continue;
+      } else if (scope === 'shared') {
+        if (!userId || isOwner || (!directRole && !wsRole)) continue;
+      } else if (scope === 'workspace') {
+        if (!workspaceId || g.workspaceId !== workspaceId) continue;
+      }
+
+      results.push({
+        id: g.id,
+        slug: g.slug,
+        name: g.name,
+        description: g.description,
+        revision: Number(g.revision),
+        ownerId: g.ownerId,
+        workspaceId: g.workspaceId,
+        linkAccess: g.linkAccess,
+        currentUserRole: effectiveRole,
+        peopleCount: pMap.get(g.id) ?? 0,
+        connectionsCount: cMap.get(g.id) ?? 0,
+        createdAt: toIso(g.createdAt),
+        updatedAt: toIso(g.updatedAt),
+      });
+    }
+
+    return results;
   }
 
-  async createGraph(input: CreateGraphInput): Promise<GraphSnapshot> {
+  async createGraph(
+    input: CreateGraphInput,
+    options?: { ownerId?: string | null },
+  ): Promise<GraphSnapshot> {
     let slug = input.slug ? slugify(input.slug) : slugify(input.name);
     const existingSlug = await this.db
       .select({ id: graphs.id })
@@ -199,6 +276,9 @@ export class GraphService {
       slug = `${slug}-${crypto.randomBytes(3).toString('hex')}`;
     }
 
+    const ownerId = options?.ownerId ?? null;
+    const linkAccess: LinkAccess = input.linkAccess ?? (ownerId ? 'private' : 'edit');
+
     const [created] = await this.db
       .insert(graphs)
       .values({
@@ -206,6 +286,9 @@ export class GraphService {
         description: input.description ?? '',
         slug,
         revision: 1,
+        ownerId,
+        workspaceId: input.workspaceId ?? null,
+        linkAccess,
       })
       .returning();
 
@@ -213,24 +296,36 @@ export class GraphService {
       throw new AppError(500, 'Failed to create graph');
     }
 
+    if (ownerId) {
+      await this.db.insert(graphMembers).values({
+        graphId: created.id,
+        userId: ownerId,
+        role: 'owner',
+        invitedBy: ownerId,
+      });
+    }
+
     await seedGraphStarterTypesAndProps(this.db, created.id, input.seedStarterData ?? true);
-    return this.getGraphById(created.id);
+    return this.getGraphById(created.id, 'owner');
   }
 
-  async getGraphBySlug(slug: string): Promise<GraphSnapshot> {
+  async getGraphBySlug(slug: string, currentUserRole: GraphRole = 'owner'): Promise<GraphSnapshot> {
     const [graph] = await this.db.select().from(graphs).where(eq(graphs.slug, slug));
     if (!graph) {
       throw new AppError(404, `Graph "${slug}" not found`);
     }
-    return this.assembleSnapshot(graph);
+    return this.assembleSnapshot(graph, currentUserRole);
   }
 
-  async getGraphById(graphId: string): Promise<GraphSnapshot> {
+  async getGraphById(graphId: string, currentUserRole: GraphRole = 'owner'): Promise<GraphSnapshot> {
     const graph = await this.ensureGraphExists(graphId);
-    return this.assembleSnapshot(graph);
+    return this.assembleSnapshot(graph, currentUserRole);
   }
 
-  private async assembleSnapshot(graph: typeof graphs.$inferSelect): Promise<GraphSnapshot> {
+  private async assembleSnapshot(
+    graph: typeof graphs.$inferSelect,
+    currentUserRole: GraphRole,
+  ): Promise<GraphSnapshot> {
     const [peopleRows, connRows, typeRows, propDefRows] = await Promise.all([
       this.db.select().from(people).where(eq(people.graphId, graph.id)).orderBy(asc(people.createdAt)),
       this.db
@@ -256,6 +351,10 @@ export class GraphService {
       name: graph.name,
       description: graph.description,
       revision: Number(graph.revision),
+      ownerId: graph.ownerId,
+      workspaceId: graph.workspaceId,
+      linkAccess: graph.linkAccess,
+      currentUserRole,
       createdAt: toIso(graph.createdAt),
       updatedAt: toIso(graph.updatedAt),
       people: peopleRows.map(mapPerson),
@@ -276,6 +375,7 @@ export class GraphService {
       .set({
         name: patch.name ?? existing.name,
         description: patch.description ?? existing.description,
+        workspaceId: patch.workspaceId !== undefined ? patch.workspaceId : existing.workspaceId,
         revision: sql`${graphs.revision} + 1`,
         updatedAt: now,
       })

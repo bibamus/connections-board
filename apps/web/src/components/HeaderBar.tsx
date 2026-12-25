@@ -4,6 +4,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowLeft,
   Download,
+  Eye,
   Filter,
   Moon,
   MoreHorizontal,
@@ -15,12 +16,18 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { ConnectionDirection } from '@connections/shared';
+import {
+  type ConnectionDirection,
+  canEditGraph,
+  canManageGraphAccess,
+} from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
+import { useAuthStore } from '../store/authStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { COLLABORATOR_COLORS } from '../realtime/identity.js';
 import { apiClient } from '../api/client.js';
 import { getInitials } from '../engine/geometry.js';
+import { AccountMenu } from './AccountMenu.js';
 import ui from './ui.module.css';
 import styles from './HeaderBar.module.css';
 
@@ -51,7 +58,11 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
   const inspectorOpen = useGraphStore((s) => s.inspectorOpen);
   const setInspectorOpen = useGraphStore((s) => s.setInspectorOpen);
   const openSchemaModal = useGraphStore((s) => s.openSchemaModal);
+  const openShareModal = useGraphStore((s) => s.openShareModal);
   const pushToast = useGraphStore((s) => s.pushToast);
+
+  const authUser = useAuthStore((s) => s.user);
+  const openProfileModal = useAuthStore((s) => s.openProfileModal);
 
   const [titleDraft, setTitleDraft] = useState(graph?.name ?? '');
   const [nameDraft, setNameDraft] = useState(identity.name);
@@ -63,6 +74,9 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
 
   if (!graph) return null;
 
+  const editable = canEditGraph(graph.currentUserRole);
+  const isOwner = canManageGraphAccess(graph.currentUserRole);
+
   const allTags = Array.from(new Set(graph.people.flatMap((p) => p.tags))).sort();
   const activeFilterCount =
     filterTypeIds.length + (filterDirection !== 'all' ? 1 : 0) + (filterTag ? 1 : 0);
@@ -73,15 +87,6 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
       : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
         ? 'var(--warning)'
         : 'var(--danger)';
-
-  const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      pushToast('success', 'Shareable graph link copied to clipboard');
-    } catch {
-      pushToast('info', window.location.href);
-    }
-  };
 
   const handleExportJson = () => {
     const payload = {
@@ -138,8 +143,10 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
         <input
           className={styles.titleInput}
           value={titleDraft}
+          readOnly={!editable}
           onChange={(e) => setTitleDraft(e.target.value)}
           onBlur={() => {
+            if (!editable) return;
             const clean = titleDraft.trim();
             if (clean && clean !== graph.name) {
               void realtimeClient.updateGraph({ name: clean });
@@ -152,6 +159,13 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
           }}
           aria-label="Graph name"
         />
+
+        {!editable && (
+          <span className={styles.rolePill} title={`Your access role: ${graph.currentUserRole}`}>
+            <Eye size={12} />
+            {graph.currentUserRole === 'commenter' ? 'Comment Only' : 'View Only'}
+          </span>
+        )}
       </div>
 
       <div className={styles.center}>
@@ -294,61 +308,79 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
                 <strong style={{ fontSize: 13 }}>
                   Online Collaborators ({roster.length})
                 </strong>
-                <div className={ui.field}>
-                  <label className={ui.fieldLabel}>Your Display Name</label>
-                  <div className={ui.row}>
-                    <input
-                      className={ui.input}
-                      value={nameDraft}
-                      onChange={(e) => setNameDraft(e.target.value)}
-                    />
+                {authUser ? (
+                  <div className={ui.rowBetween} style={{ fontSize: 12 }}>
+                    <span className={ui.muted}>Signed in as {authUser.displayName}</span>
                     <button
                       type="button"
-                      className={`${ui.btn} ${ui.btnPrimary} ${ui.btnSm}`}
-                      onClick={() => {
-                        const updated = setIdentity({ name: nameDraft.trim() || identity.name });
-                        realtimeClient.updateIdentity(updated);
-                        pushToast('success', 'Updated collaborator name');
-                      }}
+                      className={`${ui.btn} ${ui.btnSm}`}
+                      onClick={openProfileModal}
                     >
-                      Save
+                      Edit Profile
                     </button>
                   </div>
-                </div>
-                <div className={ui.field}>
-                  <span className={ui.fieldLabel}>Your Cursor Color</span>
-                  <div className={styles.swatches}>
-                    {COLLABORATOR_COLORS.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        className={`${styles.swatch} ${
-                          identity.color === c ? styles.swatchActive : ''
-                        }`}
-                        style={{ background: c }}
-                        onClick={() => {
-                          const updated = setIdentity({ color: c });
-                          realtimeClient.updateIdentity(updated);
-                        }}
-                      />
-                    ))}
-                  </div>
-                </div>
+                ) : (
+                  <>
+                    <div className={ui.field}>
+                      <label className={ui.fieldLabel}>Your Display Name</label>
+                      <div className={ui.row}>
+                        <input
+                          className={ui.input}
+                          value={nameDraft}
+                          onChange={(e) => setNameDraft(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className={`${ui.btn} ${ui.btnPrimary} ${ui.btnSm}`}
+                          onClick={() => {
+                            const updated = setIdentity({ name: nameDraft.trim() || identity.name });
+                            realtimeClient.updateIdentity(updated);
+                            pushToast('success', 'Updated collaborator name');
+                          }}
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </div>
+                    <div className={ui.field}>
+                      <span className={ui.fieldLabel}>Your Cursor Color</span>
+                      <div className={styles.swatches}>
+                        {COLLABORATOR_COLORS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            className={`${styles.swatch} ${
+                              identity.color === c ? styles.swatchActive : ''
+                            }`}
+                            style={{ background: c }}
+                            onClick={() => {
+                              const updated = setIdentity({ color: c });
+                              realtimeClient.updateIdentity(updated);
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  </>
+                )}
                 <hr className={ui.divider} />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   {roster.map((u) => (
-                    <div key={u.socketId} className={ui.row} style={{ fontSize: 12.5 }}>
-                      <span
-                        style={{
-                          width: 9,
-                          height: 9,
-                          borderRadius: '50%',
-                          background: u.color,
-                        }}
-                      />
-                      <span>
-                        {u.name} {u.socketId === mySocketId ? '(You)' : ''}
-                      </span>
+                    <div key={u.socketId} className={ui.rowBetween} style={{ fontSize: 12.5 }}>
+                      <div className={ui.row}>
+                        <span
+                          style={{
+                            width: 9,
+                            height: 9,
+                            borderRadius: '50%',
+                            background: u.color,
+                          }}
+                        />
+                        <span>
+                          {u.name} {u.socketId === mySocketId ? '(You)' : ''}
+                        </span>
+                      </div>
+                      {u.role && <span className={ui.badge}>{u.role}</span>}
                     </div>
                   ))}
                 </div>
@@ -357,18 +389,22 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
           </Popover.Portal>
         </Popover.Root>
 
-        <button
-          type="button"
-          className={ui.btn}
-          onClick={() => openSchemaModal('connection-types')}
-          title="Manage Connection Types and Properties"
-        >
-          <Settings2 size={14} /> Types
-        </button>
+        {editable && (
+          <button
+            type="button"
+            className={ui.btn}
+            onClick={() => openSchemaModal('connection-types')}
+            title="Manage Connection Types and Properties"
+          >
+            <Settings2 size={14} /> Types
+          </button>
+        )}
 
-        <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={handleCopyLink}>
+        <button type="button" className={`${ui.btn} ${ui.btnPrimary}`} onClick={openShareModal}>
           <Share2 size={14} /> Share
         </button>
+
+        <AccountMenu />
 
         <DropdownMenu.Root>
           <DropdownMenu.Trigger asChild>
@@ -381,12 +417,14 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
               <DropdownMenu.Item className={styles.menuItem} onSelect={handleExportJson}>
                 <Download size={14} /> Export Graph JSON
               </DropdownMenu.Item>
-              <DropdownMenu.Item
-                className={styles.menuItem}
-                onSelect={() => fileInputRef.current?.click()}
-              >
-                <Upload size={14} /> Import Graph JSON
-              </DropdownMenu.Item>
+              {isOwner && (
+                <DropdownMenu.Item
+                  className={styles.menuItem}
+                  onSelect={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={14} /> Import Graph JSON
+                </DropdownMenu.Item>
+              )}
               <DropdownMenu.Item
                 className={styles.menuItem}
                 onSelect={() => setTheme(theme === 'light' ? 'dark' : 'light')}

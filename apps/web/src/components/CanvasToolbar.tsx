@@ -14,7 +14,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { LayoutMode } from '@connections/shared';
+import { type LayoutMode, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { computeAutoLayout, type ClusterBadge } from '../engine/layouts/index.js';
 import { realtimeClient } from '../realtime/socketClient.js';
@@ -67,6 +67,8 @@ export function CanvasToolbar({
 
   if (!graph) return null;
 
+  const editable = canEditGraph(graph.currentUserRole);
+
   const runAutoSort = async (modeOverride?: LayoutMode) => {
     if (graph.people.length === 0) return;
     const mode = modeOverride ?? layoutOptions.mode;
@@ -87,13 +89,18 @@ export function CanvasToolbar({
 
       onAnimateLayout(result.positions, result.clusters);
 
-      if (layoutOptions.syncToCollaborators) {
+      if (editable && layoutOptions.syncToCollaborators) {
         await realtimeClient.commitPositions(result.positions);
       }
 
       setTimeout(() => onFitToScreen(), 480);
       const label = LAYOUT_MODES.find((m) => m.mode === mode)?.label ?? mode;
-      pushToast('info', `Applied ${label} auto-sort`);
+      pushToast(
+        'info',
+        editable
+          ? `Applied ${label} auto-sort`
+          : `Previewing ${label} layout locally (read-only)`,
+      );
     } catch (err) {
       pushToast('error', err instanceof Error ? err.message : 'Auto-sort failed');
     } finally {
@@ -111,26 +118,30 @@ export function CanvasToolbar({
         type="button"
         className={`${ui.btn} ${activeTool === 'select' ? ui.btnActive : ''}`}
         onClick={() => setActiveTool('select')}
-        title="Select & Move (1)"
+        title="Select & Pan (1)"
       >
         <MousePointer2 size={15} />
       </button>
-      <button
-        type="button"
-        className={`${ui.btn} ${activeTool === 'add-person' ? ui.btnActive : ''}`}
-        onClick={() => setActiveTool(activeTool === 'add-person' ? 'select' : 'add-person')}
-        title="Add Person on click (2)"
-      >
-        <UserPlus size={15} /> Add Person
-      </button>
-      <button
-        type="button"
-        className={`${ui.btn} ${activeTool === 'connect' ? ui.btnActive : ''}`}
-        onClick={() => setActiveTool(activeTool === 'connect' ? 'select' : 'connect')}
-        title="Drag between people to connect (3)"
-      >
-        <GitBranch size={15} /> Connect
-      </button>
+      {editable && (
+        <>
+          <button
+            type="button"
+            className={`${ui.btn} ${activeTool === 'add-person' ? ui.btnActive : ''}`}
+            onClick={() => setActiveTool(activeTool === 'add-person' ? 'select' : 'add-person')}
+            title="Add Person on click (2)"
+          >
+            <UserPlus size={15} /> Add Person
+          </button>
+          <button
+            type="button"
+            className={`${ui.btn} ${activeTool === 'connect' ? ui.btnActive : ''}`}
+            onClick={() => setActiveTool(activeTool === 'connect' ? 'select' : 'connect')}
+            title="Drag between people to connect (3)"
+          >
+            <GitBranch size={15} /> Connect
+          </button>
+        </>
+      )}
 
       <div className={styles.sep} />
 
@@ -249,16 +260,22 @@ export function CanvasToolbar({
                 </p>
               )}
 
-              <label className={ui.row} style={{ fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={layoutOptions.syncToCollaborators}
-                  onChange={(e) =>
-                    updateLayoutOptions({ syncToCollaborators: e.target.checked })
-                  }
-                />
-                Sync sorted layout to all collaborators
-              </label>
+              {editable ? (
+                <label className={ui.row} style={{ fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={layoutOptions.syncToCollaborators}
+                    onChange={(e) =>
+                      updateLayoutOptions({ syncToCollaborators: e.target.checked })
+                    }
+                  />
+                  Sync sorted layout to all collaborators
+                </label>
+              ) : (
+                <p className={ui.muted}>
+                  Read-only preview: auto-sort rearranges the canvas locally for you only.
+                </p>
+              )}
 
               <button
                 type="button"
@@ -273,105 +290,109 @@ export function CanvasToolbar({
         </Popover.Portal>
       </Popover.Root>
 
-      <div className={styles.sep} />
+      {editable && (
+        <>
+          <div className={styles.sep} />
 
-      {/* Interactive Physics Mode */}
-      <button
-        type="button"
-        className={`${ui.btn} ${physicsEnabled ? styles.physicsOn : ''}`}
-        onClick={() => setPhysicsEnabled(!physicsEnabled)}
-        title="Toggle Interactive Physics Mode when moving nodes (P)"
-      >
-        <Atom size={15} /> Physics: {physicsEnabled ? 'ON' : 'OFF'}
-      </button>
-
-      <Popover.Root>
-        <Popover.Trigger asChild>
+          {/* Interactive Physics Mode */}
           <button
             type="button"
-            className={`${ui.btn} ${ui.btnIcon}`}
-            title="Physics Settings"
+            className={`${ui.btn} ${physicsEnabled ? styles.physicsOn : ''}`}
+            onClick={() => setPhysicsEnabled(!physicsEnabled)}
+            title="Toggle Interactive Physics Mode when moving nodes (P)"
           >
-            <Sliders size={14} />
+            <Atom size={15} /> Physics: {physicsEnabled ? 'ON' : 'OFF'}
           </button>
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content className={ui.popoverContent} side="top" sideOffset={10} align="center">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 260 }}>
-              <div className={ui.rowBetween}>
-                <strong style={{ fontSize: 13 }}>Physics Tuning</strong>
-                <button
-                  type="button"
-                  className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
-                  onClick={resetPhysicsConfig}
-                >
-                  <RotateCcw size={12} /> Reset
-                </button>
-              </div>
 
-              <div className={styles.sliderRow}>
-                <div className={ui.rowBetween} style={{ fontSize: 12 }}>
-                  <span>Repulsion</span>
-                  <span className={ui.muted}>{Math.abs(physicsConfig.repulsion)}</span>
+          <Popover.Root>
+            <Popover.Trigger asChild>
+              <button
+                type="button"
+                className={`${ui.btn} ${ui.btnIcon}`}
+                title="Physics Settings"
+              >
+                <Sliders size={14} />
+              </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Content className={ui.popoverContent} side="top" sideOffset={10} align="center">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 260 }}>
+                  <div className={ui.rowBetween}>
+                    <strong style={{ fontSize: 13 }}>Physics Tuning</strong>
+                    <button
+                      type="button"
+                      className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
+                      onClick={resetPhysicsConfig}
+                    >
+                      <RotateCcw size={12} /> Reset
+                    </button>
+                  </div>
+
+                  <div className={styles.sliderRow}>
+                    <div className={ui.rowBetween} style={{ fontSize: 12 }}>
+                      <span>Repulsion</span>
+                      <span className={ui.muted}>{Math.abs(physicsConfig.repulsion)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={80}
+                      max={900}
+                      step={20}
+                      value={Math.abs(physicsConfig.repulsion)}
+                      onChange={(e) =>
+                        updatePhysicsConfig({ repulsion: -Number(e.target.value) })
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.sliderRow}>
+                    <div className={ui.rowBetween} style={{ fontSize: 12 }}>
+                      <span>Link Distance</span>
+                      <span className={ui.muted}>{physicsConfig.linkDistance}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={70}
+                      max={340}
+                      step={10}
+                      value={physicsConfig.linkDistance}
+                      onChange={(e) =>
+                        updatePhysicsConfig({ linkDistance: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+
+                  <div className={styles.sliderRow}>
+                    <div className={ui.rowBetween} style={{ fontSize: 12 }}>
+                      <span>Collision Radius</span>
+                      <span className={ui.muted}>{physicsConfig.collisionRadius}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={28}
+                      max={95}
+                      step={2}
+                      value={physicsConfig.collisionRadius}
+                      onChange={(e) =>
+                        updatePhysicsConfig({ collisionRadius: Number(e.target.value) })
+                      }
+                    />
+                  </div>
+
+                  <label className={ui.row} style={{ fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={physicsConfig.continuous}
+                      onChange={(e) => updatePhysicsConfig({ continuous: e.target.checked })}
+                    />
+                    Keep simulation continuously alive
+                  </label>
                 </div>
-                <input
-                  type="range"
-                  min={80}
-                  max={900}
-                  step={20}
-                  value={Math.abs(physicsConfig.repulsion)}
-                  onChange={(e) =>
-                    updatePhysicsConfig({ repulsion: -Number(e.target.value) })
-                  }
-                />
-              </div>
-
-              <div className={styles.sliderRow}>
-                <div className={ui.rowBetween} style={{ fontSize: 12 }}>
-                  <span>Link Distance</span>
-                  <span className={ui.muted}>{physicsConfig.linkDistance}px</span>
-                </div>
-                <input
-                  type="range"
-                  min={70}
-                  max={340}
-                  step={10}
-                  value={physicsConfig.linkDistance}
-                  onChange={(e) =>
-                    updatePhysicsConfig({ linkDistance: Number(e.target.value) })
-                  }
-                />
-              </div>
-
-              <div className={styles.sliderRow}>
-                <div className={ui.rowBetween} style={{ fontSize: 12 }}>
-                  <span>Collision Radius</span>
-                  <span className={ui.muted}>{physicsConfig.collisionRadius}px</span>
-                </div>
-                <input
-                  type="range"
-                  min={28}
-                  max={95}
-                  step={2}
-                  value={physicsConfig.collisionRadius}
-                  onChange={(e) =>
-                    updatePhysicsConfig({ collisionRadius: Number(e.target.value) })
-                  }
-                />
-              </div>
-
-              <label className={ui.row} style={{ fontSize: 12 }}>
-                <input
-                  type="checkbox"
-                  checked={physicsConfig.continuous}
-                  onChange={(e) => updatePhysicsConfig({ continuous: e.target.checked })}
-                />
-                Keep simulation continuously alive
-              </label>
-            </div>
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
+              </Popover.Content>
+            </Popover.Portal>
+          </Popover.Root>
+        </>
+      )}
 
       <div className={styles.sep} />
 

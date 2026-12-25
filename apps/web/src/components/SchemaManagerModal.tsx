@@ -2,12 +2,13 @@ import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tabs from '@radix-ui/react-tabs';
 import { Lock, Plus, Save, Trash2, X } from 'lucide-react';
-import type {
-  ConnectionDirection,
-  ConnectionType,
-  LineStyle,
-  PropertyDefinition,
-  PropertyFieldType,
+import {
+  type ConnectionDirection,
+  type ConnectionType,
+  type LineStyle,
+  type PropertyDefinition,
+  type PropertyFieldType,
+  canEditGraph,
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
@@ -109,7 +110,7 @@ export function SchemaManagerModal() {
     loadTypeIntoEditor(first);
   }, [open, graph?.id]);
 
-  if (!graph) return null;
+  if (!graph || !canEditGraph(graph.currentUserRole)) return null;
 
   const usageCount =
     selectedTypeId === 'new'

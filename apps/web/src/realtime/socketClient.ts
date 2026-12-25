@@ -35,6 +35,7 @@ class RealtimeClient {
 
     const socket: TypedClientSocket = io(window.location.origin, {
       transports: ['websocket', 'polling'],
+      withCredentials: true,
       autoConnect: true,
       reconnection: true,
       reconnectionAttempts: Infinity,
@@ -68,6 +69,25 @@ class RealtimeClient {
     socket.on('graph:imported', ({ snapshot }) => {
       useGraphStore.getState().setSnapshot(snapshot);
       useGraphStore.getState().pushToast('info', 'Graph data updated from import');
+    });
+
+    socket.on('access:role_changed', ({ graphId, role, linkAccess, reason }) => {
+      const store = useGraphStore.getState();
+      if (store.graph?.id !== graphId && this.activeGraphId !== graphId) return;
+      if (role === null) {
+        this.activeGraphId = null;
+      }
+      store.applyRoleChanged(role, linkAccess, reason);
+      store.pushToast(
+        role === null ? 'error' : 'info',
+        reason ?? (role ? `Your access level is now ${role}` : 'Your access to this graph was removed'),
+      );
+    });
+
+    socket.on('access:link_updated', ({ graphId, linkAccess }) => {
+      const store = useGraphStore.getState();
+      if (store.graph?.id !== graphId) return;
+      store.applyLinkAccessUpdated(linkAccess);
     });
 
     socket.on('person:created', (payload) => {
@@ -165,6 +185,12 @@ class RealtimeClient {
     }
     this.activeGraphId = null;
     useGraphStore.getState().clearGraph();
+  }
+
+  reconnectWithFreshAuth(): void {
+    if (!this.socket) return;
+    this.socket.disconnect();
+    this.socket.connect();
   }
 
   updateIdentity(collaborator: CollaboratorIdentity): void {

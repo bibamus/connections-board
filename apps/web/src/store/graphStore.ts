@@ -5,12 +5,15 @@ import type {
   Connection,
   ConnectionDirection,
   ConnectionType,
+  GraphRole,
   GraphSnapshot,
   LayoutMode,
+  LinkAccess,
   NodePositionUpdate,
   Person,
   PersonPropertyDef,
 } from '@connections/shared';
+import { canEditGraph } from '@connections/shared';
 import { loadOrCreateIdentity, saveIdentity } from '../realtime/identity.js';
 
 export type ActiveTool = 'select' | 'add-person' | 'connect';
@@ -56,6 +59,8 @@ export interface GraphState {
   inspectorOpen: boolean;
   schemaModalOpen: boolean;
   schemaModalTab: 'connection-types' | 'person-properties';
+  shareModalOpen: boolean;
+  accessRevokedReason: string | null;
   quickConnectDraft: { sourcePersonId: string; targetPersonId: string } | null;
 
   // Physics & Layout
@@ -84,6 +89,9 @@ export interface GraphState {
 
   setSnapshot: (snapshot: GraphSnapshot | null) => void;
   clearGraph: () => void;
+  applyRoleChanged: (role: GraphRole | null, linkAccess?: LinkAccess, reason?: string) => void;
+  applyLinkAccessUpdated: (linkAccess: LinkAccess) => void;
+  setAccessRevokedReason: (reason: string | null) => void;
 
   // Incoming realtime reducers
   applyGraphUpdated: (payload: { revision: number; name: string; description: string; updatedAt: string }) => void;
@@ -125,6 +133,8 @@ export interface GraphState {
   setInspectorOpen: (open: boolean) => void;
   openSchemaModal: (tab?: 'connection-types' | 'person-properties') => void;
   closeSchemaModal: () => void;
+  openShareModal: () => void;
+  closeShareModal: () => void;
   setQuickConnectDraft: (draft: { sourcePersonId: string; targetPersonId: string } | null) => void;
 
   setPhysicsEnabled: (enabled: boolean) => void;
@@ -174,6 +184,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   inspectorOpen: true,
   schemaModalOpen: false,
   schemaModalTab: 'connection-types',
+  shareModalOpen: false,
+  accessRevokedReason: null,
   quickConnectDraft: null,
 
   physicsEnabled: false,
@@ -220,6 +232,7 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       graph: snapshot,
       lastRevision: snapshot?.revision ?? 0,
       ephemeralPositions: {},
+      accessRevokedReason: null,
     }),
 
   clearGraph: () =>
@@ -231,7 +244,49 @@ export const useGraphStore = create<GraphState>((set, get) => ({
       selectedConnectionId: null,
       ephemeralPositions: {},
       connectionStatus: 'idle',
+      shareModalOpen: false,
+      accessRevokedReason: null,
     }),
+
+  applyRoleChanged: (role, linkAccess, reason) =>
+    set((s) => {
+      if (!s.graph) return s;
+      if (role === null) {
+        return {
+          graph: null,
+          roster: [],
+          shareModalOpen: false,
+          schemaModalOpen: false,
+          quickConnectDraft: null,
+          activeTool: 'select',
+          accessRevokedReason: reason ?? 'Your access to this graph was removed.',
+        };
+      }
+      const editable = canEditGraph(role);
+      return {
+        graph: {
+          ...s.graph,
+          currentUserRole: role,
+          linkAccess: linkAccess ?? s.graph.linkAccess,
+        },
+        activeTool: editable ? s.activeTool : 'select',
+        quickConnectDraft: editable ? s.quickConnectDraft : null,
+        schemaModalOpen: editable ? s.schemaModalOpen : false,
+      };
+    }),
+
+  applyLinkAccessUpdated: (linkAccess) =>
+    set((s) => {
+      if (!s.graph) return s;
+      return {
+        graph: {
+          ...s.graph,
+          linkAccess,
+        },
+      };
+    }),
+
+  setAccessRevokedReason: (accessRevokedReason) => set({ accessRevokedReason }),
 
   applyGraphUpdated: ({ revision, name, description, updatedAt }) =>
     set((s) => {
@@ -507,6 +562,8 @@ export const useGraphStore = create<GraphState>((set, get) => ({
   openSchemaModal: (tab = 'connection-types') =>
     set({ schemaModalOpen: true, schemaModalTab: tab }),
   closeSchemaModal: () => set({ schemaModalOpen: false }),
+  openShareModal: () => set({ shareModalOpen: true }),
+  closeShareModal: () => set({ shareModalOpen: false }),
   setQuickConnectDraft: (quickConnectDraft) => set({ quickConnectDraft }),
 
   setPhysicsEnabled: (physicsEnabled) => set({ physicsEnabled }),

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { ArrowLeftRight, ArrowRight, Plus, X } from 'lucide-react';
-import type { ConnectionDirection, PropertyBag } from '@connections/shared';
+import { type ConnectionDirection, type PropertyBag, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { DynamicPropertyFields } from './DynamicPropertyFields.js';
@@ -37,7 +37,7 @@ export function QuickConnectModal() {
     setProperties(defaults);
   }, [draft, graph]);
 
-  if (!draft || !graph) return null;
+  if (!draft || !graph || !canEditGraph(graph.currentUserRole)) return null;
 
   const selectedType = graph.connectionTypes.find((t) => t.id === typeId);
 

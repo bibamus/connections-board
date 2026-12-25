@@ -1,15 +1,40 @@
 import type {
+  AddWorkspaceMemberInput,
+  AuthUser,
   CreateGraphInput,
+  CreateWorkspaceInput,
+  GraphInvite,
+  GraphInvitePreview,
+  GraphMember,
+  GraphRole,
   GraphSnapshot,
   GraphSummary,
   ImportGraphInput,
+  InviteGraphMemberInput,
+  LinkAccess,
+  UpdateProfileInput,
+  UserSession,
+  Workspace,
+  WorkspaceMember,
 } from '@connections/shared';
 
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const hasBody = init?.body !== undefined;
   const res = await fetch(url, {
+    credentials: 'include',
     ...init,
     headers: {
-      'Content-Type': 'application/json',
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -22,15 +47,101 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore json parse error
     }
-    throw new Error(message);
+    throw new ApiError(res.status, message);
   }
 
   return (await res.json()) as T;
 }
 
+export interface AuthMeResponse {
+  user: AuthUser | null;
+  authRequired: boolean;
+  allowGuestGraphs: boolean;
+}
+
+export interface MagicLinkRequestResponse {
+  ok: true;
+  message: string;
+  expiresInMinutes: number;
+  devMagicLink?: string;
+}
+
+export interface MagicLinkVerifyResponse {
+  user: AuthUser;
+  expiresAt: string;
+  redirectTo: string | null;
+}
+
+export interface GraphAccessResponse {
+  graphId: string;
+  linkAccess: LinkAccess;
+  currentUserRole: GraphRole;
+  members: GraphMember[];
+  invites: GraphInvite[];
+}
+
 export const apiClient = {
-  async listGraphs(): Promise<GraphSummary[]> {
-    const res = await request<{ graphs: GraphSummary[] }>('/api/graphs');
+  // ==================== Auth & Profile ====================
+
+  async getMe(): Promise<AuthMeResponse> {
+    return request<AuthMeResponse>('/api/auth/me');
+  },
+
+  async requestMagicLink(email: string, redirectTo?: string): Promise<MagicLinkRequestResponse> {
+    return request<MagicLinkRequestResponse>('/api/auth/magic-link', {
+      method: 'POST',
+      body: JSON.stringify({ email, redirectTo }),
+    });
+  },
+
+  async verifyMagicLink(token: string): Promise<MagicLinkVerifyResponse> {
+    return request<MagicLinkVerifyResponse>('/api/auth/magic-link/verify', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  },
+
+  async logout(): Promise<void> {
+    await request('/api/auth/logout', { method: 'POST' });
+  },
+
+  async updateProfile(patch: UpdateProfileInput): Promise<AuthUser> {
+    const res = await request<{ user: AuthUser }>('/api/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.user;
+  },
+
+  async listSessions(): Promise<UserSession[]> {
+    const res = await request<{ sessions: UserSession[] }>('/api/auth/sessions');
+    return res.sessions;
+  },
+
+  async revokeSession(sessionId: string): Promise<void> {
+    await request(`/api/auth/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async revokeOtherSessions(): Promise<number> {
+    const res = await request<{ revokedCount: number }>('/api/auth/sessions/revoke-others', {
+      method: 'POST',
+    });
+    return res.revokedCount;
+  },
+
+  // ==================== Graphs ====================
+
+  async listGraphs(options?: {
+    scope?: 'all' | 'mine' | 'shared' | 'workspace';
+    workspaceId?: string;
+  }): Promise<GraphSummary[]> {
+    const params = new URLSearchParams();
+    if (options?.scope) params.set('scope', options.scope);
+    if (options?.workspaceId) params.set('workspaceId', options.workspaceId);
+    const qs = params.toString();
+    const res = await request<{ graphs: GraphSummary[] }>(`/api/graphs${qs ? `?${qs}` : ''}`);
     return res.graphs;
   },
 
@@ -59,6 +170,116 @@ export const apiClient = {
     return request<GraphSnapshot>(`/api/graphs/${encodeURIComponent(graphId)}/import`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  // ==================== Graph Sharing, Members & Invites ====================
+
+  async getGraphAccess(graphId: string): Promise<GraphAccessResponse> {
+    return request<GraphAccessResponse>(`/api/graphs/${encodeURIComponent(graphId)}/members`);
+  },
+
+  async updateGraphAccess(graphId: string, linkAccess: LinkAccess): Promise<{ graphId: string; linkAccess: LinkAccess }> {
+    return request(`/api/graphs/${encodeURIComponent(graphId)}/access`, {
+      method: 'PATCH',
+      body: JSON.stringify({ linkAccess }),
+    });
+  },
+
+  async inviteGraphMember(
+    graphId: string,
+    input: InviteGraphMemberInput,
+  ): Promise<{ member: GraphMember | null; invite: GraphInvite | null; inviteUrl: string | null }> {
+    return request(`/api/graphs/${encodeURIComponent(graphId)}/members`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async updateGraphMemberRole(
+    graphId: string,
+    memberId: string,
+    role: GraphRole,
+  ): Promise<GraphMember> {
+    const res = await request<{ member: GraphMember }>(
+      `/api/graphs/${encodeURIComponent(graphId)}/members/${encodeURIComponent(memberId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ role }),
+      },
+    );
+    return res.member;
+  },
+
+  async removeGraphMember(graphId: string, memberId: string): Promise<void> {
+    await request(
+      `/api/graphs/${encodeURIComponent(graphId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async revokeGraphInvite(graphId: string, inviteId: string): Promise<void> {
+    await request(
+      `/api/graphs/${encodeURIComponent(graphId)}/invites/${encodeURIComponent(inviteId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async getInvitePreview(token: string): Promise<GraphInvitePreview> {
+    return request<GraphInvitePreview>(`/api/invites/${encodeURIComponent(token)}`);
+  },
+
+  async acceptInvite(token: string): Promise<{ graphId: string; slug: string; role: GraphRole }> {
+    return request(`/api/invites/${encodeURIComponent(token)}/accept`, {
+      method: 'POST',
+    });
+  },
+
+  // ==================== Workspaces ====================
+
+  async listWorkspaces(): Promise<Workspace[]> {
+    const res = await request<{ workspaces: Workspace[] }>('/api/workspaces');
+    return res.workspaces;
+  },
+
+  async createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
+    return request<Workspace>('/api/workspaces', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  async listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMember[]> {
+    const res = await request<{ members: WorkspaceMember[] }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
+    );
+    return res.members;
+  },
+
+  async addWorkspaceMember(
+    workspaceId: string,
+    input: AddWorkspaceMemberInput,
+  ): Promise<WorkspaceMember> {
+    const res = await request<{ member: WorkspaceMember }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      },
+    );
+    return res.member;
+  },
+
+  async removeWorkspaceMember(workspaceId: string, memberId: string): Promise<void> {
+    await request(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(memberId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async deleteWorkspace(workspaceId: string): Promise<void> {
+    await request(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+      method: 'DELETE',
     });
   },
 };

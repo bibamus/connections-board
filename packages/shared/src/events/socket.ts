@@ -3,7 +3,9 @@ import type {
   CollaboratorPresence,
   Connection,
   ConnectionType,
+  GraphRole,
   GraphSnapshot,
+  LinkAccess,
   NodePositionUpdate,
   Person,
   PersonPropertyDef,
@@ -28,7 +30,11 @@ export type SocketAck<T = undefined> =
 export interface ClientToServerEvents {
   'room:join': (
     payload: { graphId: string; collaborator: CollaboratorIdentity },
-    ack: (res: { ok: true; snapshot: GraphSnapshot; roster: CollaboratorPresence[] } | { ok: false; error: string }) => void,
+    ack: (
+      res:
+        | { ok: true; snapshot: GraphSnapshot; roster: CollaboratorPresence[] }
+        | { ok: false; error: string; code?: 'UNAUTHORIZED' | 'FORBIDDEN' | 'NOT_FOUND' },
+    ) => void,
   ) => void;
   'room:leave': (payload: { graphId: string }) => void;
 
@@ -134,6 +140,14 @@ export interface ServerToClientEvents {
   'person_property_def:deleted': (payload: { revision: number; defId: string }) => void;
 
   'graph:imported': (payload: { snapshot: GraphSnapshot }) => void;
+
+  'access:role_changed': (payload: {
+    graphId: string;
+    role: GraphRole | null;
+    linkAccess?: LinkAccess;
+    reason?: string;
+  }) => void;
+  'access:link_updated': (payload: { graphId: string; linkAccess: LinkAccess }) => void;
 
   'presence:roster': (payload: { roster: CollaboratorPresence[] }) => void;
   'presence:cursor': (payload: { socketId: string; cursor: { x: number; y: number } | null }) => void;
