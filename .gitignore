@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+apps/server/data/
+*.log
+.DS_Store
+playwright-report/
+test-results/
+.idea/
+*.iml

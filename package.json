@@ -1,0 +1,22 @@
+{
+  "name": "connections-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run build -w @connections/shared && concurrently -n server,web -c blue,green \"npm run dev -w @connections/server\" \"npm run dev -w @connections/web\"",
+    "dev:server": "npm run build -w @connections/shared && npm run dev -w @connections/server",
+    "dev:web": "npm run build -w @connections/shared && npm run dev -w @connections/web",
+    "build": "npm run build -w @connections/shared && npm run build -w @connections/server && npm run build -w @connections/web",
+    "typecheck": "npm run typecheck -w @connections/shared && npm run typecheck -w @connections/server && npm run typecheck -w @connections/web",
+    "test": "npm run test -w @connections/shared && npm run test -w @connections/server && npm run test -w @connections/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.3"
+  }
+}

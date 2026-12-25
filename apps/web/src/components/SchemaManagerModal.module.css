@@ -1,0 +1,158 @@
+.tabsList {
+  display: flex;
+  gap: 4px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+}
+
+.tabTrigger {
+  padding: 10px 14px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.tabTrigger[data-state='active'] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+
+.splitLayout {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  min-height: 440px;
+  max-height: 68vh;
+}
+
+.typeSidebar {
+  border-right: 1px solid var(--border-subtle);
+  padding: 12px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--bg-surface-subtle);
+}
+
+.typeItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.typeItem:hover {
+  background: var(--bg-surface-hover);
+}
+
+.typeItemActive {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+.colorDot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.editorPane {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.swatchRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+}
+
+.swatchSelected {
+  border-color: var(--text-primary);
+  transform: scale(1.1);
+}
+
+.builtInRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-surface-subtle);
+  font-size: 12.5px;
+}
+
+.propCard {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.propCardRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr 125px auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.deleteBox {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--danger);
+  background: var(--danger-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.personPropsWrap {
+  padding: 16px 20px;
+  overflow-y: auto;
+  max-height: 68vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@media (max-width: 680px) {
+  .splitLayout {
+    grid-template-columns: 1fr;
+  }
+  .typeSidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    max-height: 150px;
+  }
+  .propCardRow {
+    grid-template-columns: 1fr 1fr;
+  }
+}
