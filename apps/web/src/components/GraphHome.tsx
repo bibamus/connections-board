@@ -23,16 +23,18 @@ import { apiClient } from '../api/client.js';
 import { useGraphStore } from '../store/graphStore.js';
 import { useAuthStore } from '../store/authStore.js';
 import { AccountMenu } from './AccountMenu.js';
+import { NotificationBell } from './comments/NotificationBell.js';
 import ui from './ui.module.css';
 import styles from './GraphHome.module.css';
 
 interface GraphHomeProps {
   onOpenGraph: (slug: string) => void;
+  onNavigate?: (path: string) => void;
 }
 
 type HomeTab = 'all' | 'mine' | 'shared' | 'workspaces';
 
-export function GraphHome({ onOpenGraph }: GraphHomeProps) {
+export function GraphHome({ onOpenGraph, onNavigate }: GraphHomeProps) {
   const theme = useGraphStore((s) => s.theme);
   const setTheme = useGraphStore((s) => s.setTheme);
   const pushToast = useGraphStore((s) => s.pushToast);
@@ -178,6 +180,7 @@ export function GraphHome({ onOpenGraph }: GraphHomeProps) {
               {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
               {theme === 'light' ? 'Dark Mode' : 'Light Mode'}
             </button>
+            <NotificationBell onNavigate={onNavigate} />
             <AccountMenu />
           </div>
         </div>

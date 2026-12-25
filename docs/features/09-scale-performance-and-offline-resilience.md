@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-09` |
-| **Status** | `Planned` |
+| **Status** | ⏸️ `Deferred` |
 | **Priority** | `P1 — High` |
 | **Effort** | `XL` |
 | **Milestone** | `M4 — Ecosystem, Publishing & Scale` |

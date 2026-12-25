@@ -12,14 +12,14 @@
 | `FEAT-01` | [User Accounts, Auth & Role-Based Permissions](./01-auth-accounts-and-permissions.md) | ✅ `Done` | `P0` | `XL` | M1 — Foundations | None | `17 / 17` | _Implemented_ |
 | `FEAT-02` | [Version History, Collaborative Undo/Redo & Snapshots](./02-version-history-undo-and-audit-log.md) | ✅ `Done` | `P0` | `L` | M1 — Foundations | Soft: `FEAT-01` | `15 / 15` | _Implemented_ |
 | `FEAT-03` | [Graph Analytics, Pathfinding & Network Insights](./03-graph-analytics-and-pathfinding.md) | ✅ `Done` | `P1` | `L` | M2 — Power Workflows | None | `14 / 14` | _Implemented_ |
-| `FEAT-04` | [Canvas Power Tools: Multi-Select, Groups, Minimap & Media](./04-canvas-power-tools-groups-and-media.md) | ⬜ `Planned` | `P1` | `XL` | M2 — Power Workflows | None | `0 / 16` | _Unassigned_ |
-| `FEAT-05` | [Multi-View Workspace: Table, Matrix, Saved Views & Queries](./05-multi-view-workspace-and-saved-views.md) | ⬜ `Planned` | `P1` | `L` | M2 — Power Workflows | Soft: `FEAT-03`, `FEAT-04` | `0 / 12` | _Unassigned_ |
-| `FEAT-06` | [Temporal Graphs & Animated Timeline Playback](./06-temporal-graphs-and-timeline.md) | ⬜ `Planned` | `P2` | `L` | M3 — Temporal & Collab | None | `0 / 10` | _Unassigned_ |
-| `FEAT-07` | [Comments, Threads, @Mentions & Live Activity Feed](./07-comments-annotations-and-activity.md) | ⬜ `Planned` | `P2` | `M` | M3 — Temporal & Collab | `FEAT-01`, `FEAT-02` | `0 / 14` | _Unassigned_ |
-| `FEAT-08` | [Rich Import/Export, Templates, Embeds & Developer API](./08-import-export-templates-and-api.md) | ⬜ `Planned` | `P2` | `L` | M4 — Ecosystem & Scale | `FEAT-01` | `0 / 14` | _Unassigned_ |
-| `FEAT-09` | [Scale, Performance Engine & Offline-First Resilience](./09-scale-performance-and-offline-resilience.md) | ⬜ `Planned` | `P1` | `XL` | M4 — Ecosystem & Scale | Soft: `FEAT-02` | `0 / 14` | _Unassigned_ |
+| `FEAT-04` | [Canvas Power Tools: Multi-Select, Groups, Minimap & Media](./04-canvas-power-tools-groups-and-media.md) | ⏸️ `Deferred` | `P1` | `XL` | M2 — Power Workflows | None | `0 / 16` | _Unassigned_ |
+| `FEAT-05` | [Multi-View Workspace: Table, Matrix, Saved Views & Queries](./05-multi-view-workspace-and-saved-views.md) | ⏸️ `Deferred` | `P1` | `L` | M2 — Power Workflows | Soft: `FEAT-03`, `FEAT-04` | `0 / 12` | _Unassigned_ |
+| `FEAT-06` | [Temporal Graphs & Animated Timeline Playback](./06-temporal-graphs-and-timeline.md) | ⏸️ `Deferred` | `P2` | `L` | M3 — Temporal & Collab | None | `0 / 10` | _Unassigned_ |
+| `FEAT-07` | [Comments, Threads, @Mentions & Live Activity Feed](./07-comments-annotations-and-activity.md) | ✅ `Done` | `P2` | `M` | M3 — Temporal & Collab | `FEAT-01`, `FEAT-02` | `14 / 14` | _Implemented_ |
+| `FEAT-08` | [Rich Import/Export, Templates, Embeds & Developer API](./08-import-export-templates-and-api.md) | ⏸️ `Deferred` | `P2` | `L` | M4 — Ecosystem & Scale | `FEAT-01` | `0 / 14` | _Unassigned_ |
+| `FEAT-09` | [Scale, Performance Engine & Offline-First Resilience](./09-scale-performance-and-offline-resilience.md) | ⏸️ `Deferred` | `P1` | `XL` | M4 — Ecosystem & Scale | Soft: `FEAT-02` | `0 / 14` | _Unassigned_ |
 
-**Overall Roadmap Progress:** `3 / 9` features completed (`46 / 126` checklist items done)
+**Overall Roadmap Progress:** `4 / 4` active features completed (`5` deferred; `60 / 60` active checklist items done, `60 / 126` total)
 
 ---
 
@@ -111,3 +111,5 @@ Every feature in this roadmap MUST adhere to the core constraints established in
 | 2026-12-25 | `FEAT-01` | Implemented (`17 / 17`) | Shipped passwordless magic-link auth, 30-day sessions, RBAC, ShareModal, Workspaces, and full test coverage. |
 | 2026-12-25 | `FEAT-03` | Implemented (`14 / 14`) | Shipped Graph Analytics & Pathfinding engine (BFS/Dijkstra/Yen K-shortest paths, Degree/Betweenness/Harmonic Closeness/PageRank, Louvain communities + convex hulls, Tarjan bridges/articulation points, Ego-Network focus, duplicate detector, variable-radius Canvas 2D rendering, AnalyticsPanel, and benchmark unit tests). |
 | 2026-12-25 | `FEAT-02` | Implemented (`15 / 15`) | Shipped Version History, Collaborative Per-User Undo/Redo (`Cmd/Ctrl+Z`, `Cmd/Ctrl+Shift+Z`), append-only `graph_events` + keyframed `graph_snapshots`, `HistoryService` with conflict-safe inverse execution, non-destructive Restore & Branching, `HistoryDrawer`, `HistoryPreviewBanner`, Canvas visual diff overlay, and full unit/integration test coverage. |
+| 2026-12-25 | `FEAT-04`, `FEAT-05`, `FEAT-06`, `FEAT-08`, `FEAT-09` | Deferred | Marked as `Deferred` for later; `FEAT-07` remains `Planned`. |
+| 2026-12-25 | `FEAT-07` | Implemented (`14 / 14`) | Shipped anchored Comment Threads (person, connection, draggable canvas pins), `@mention` & `#person` autocomplete and server-verified notifications over personal `user:<userId>` Socket.IO rooms, emoji reactions, resolve/reopen workflow, unified Comments & Activity Feed drawer, `NotificationBell`, inline Inspector comments, cascade cleanup, and full integration/multi-socket tests. |

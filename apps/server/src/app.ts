@@ -3,6 +3,8 @@ import cors from '@fastify/cors';
 import { createDatabase, type DatabaseHandle } from './db/index.js';
 import { GraphService } from './services/graphService.js';
 import { HistoryService } from './services/historyService.js';
+import { NotificationService } from './services/notificationService.js';
+import { CommentService } from './services/commentService.js';
 import { EmailService, type EmailTransport } from './services/emailService.js';
 import { AuthService } from './services/authService.js';
 import { PermissionService, type PermissionConfig } from './services/permissionService.js';
@@ -30,6 +32,8 @@ export interface AppInstance {
   realtime: RealtimeGateway;
   graphService: GraphService;
   historyService: HistoryService;
+  commentService: CommentService;
+  notificationService: NotificationService;
   authService: AuthService;
   permissionService: PermissionService;
   workspaceService: WorkspaceService;
@@ -75,6 +79,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
   const workspaceService = new WorkspaceService(dbHandle.db);
   const graphService = new GraphService(dbHandle.db);
   const historyService = new HistoryService(dbHandle.db, graphService);
+  const notificationService = new NotificationService(dbHandle.db);
+  const commentService = new CommentService(dbHandle.db, notificationService);
 
   const fastify = Fastify({
     logger: options.logger ?? false,
@@ -89,6 +95,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     fastify.server,
     graphService,
     historyService,
+    commentService,
     authService,
     permissionService,
     clientOrigin,
@@ -102,6 +109,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     fastify,
     graphService,
     historyService,
+    commentService,
+    notificationService,
     permissionService,
     workspaceService,
     realtime,
@@ -112,6 +121,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<AppInst
     realtime,
     graphService,
     historyService,
+    commentService,
+    notificationService,
     authService,
     permissionService,
     workspaceService,

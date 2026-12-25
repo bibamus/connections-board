@@ -206,6 +206,52 @@ CREATE TABLE IF NOT EXISTS graph_snapshots (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS graph_snapshots_graph_revision_idx ON graph_snapshots(graph_id, revision DESC);
+
+CREATE TABLE IF NOT EXISTS comment_threads (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  graph_id UUID NOT NULL REFERENCES graphs(id) ON DELETE CASCADE,
+  anchor_type TEXT NOT NULL,
+  person_id UUID REFERENCES people(id) ON DELETE CASCADE,
+  connection_id UUID REFERENCES connections(id) ON DELETE CASCADE,
+  x DOUBLE PRECISION,
+  y DOUBLE PRECISION,
+  status TEXT NOT NULL DEFAULT 'open',
+  resolved_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  resolved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS comment_threads_graph_status_idx ON comment_threads(graph_id, status);
+CREATE INDEX IF NOT EXISTS comment_threads_person_idx ON comment_threads(person_id);
+CREATE INDEX IF NOT EXISTS comment_threads_connection_idx ON comment_threads(connection_id);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  thread_id UUID NOT NULL REFERENCES comment_threads(id) ON DELETE CASCADE,
+  graph_id UUID NOT NULL REFERENCES graphs(id) ON DELETE CASCADE,
+  author_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  author_name TEXT NOT NULL,
+  author_color TEXT NOT NULL DEFAULT '#6366f1',
+  body TEXT NOT NULL,
+  mentioned_user_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  mentioned_person_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+  reactions JSONB NOT NULL DEFAULT '{}'::jsonb,
+  edited_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS comments_thread_created_idx ON comments(thread_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS comments_graph_created_idx ON comments(graph_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  graph_id UUID NOT NULL REFERENCES graphs(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  read_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS notifications_user_created_idx ON notifications(user_id, created_at DESC);
 `;
 
 export async function createDatabase(databaseUrl?: string): Promise<DatabaseHandle> {

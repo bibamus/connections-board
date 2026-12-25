@@ -3,19 +3,24 @@ import { ZodError } from 'zod';
 import {
   batchPositionsSchema,
   branchGraphSchema,
+  createCommentSchema,
   createConnectionSchema,
   createConnectionTypeSchema,
   createGraphSchema,
   createPersonPropertyDefSchema,
   createPersonSchema,
   createSnapshotSchema,
+  createThreadSchema,
   deleteConnectionTypeOptionsSchema,
   diffQuerySchema,
   historyQuerySchema,
   importGraphSchema,
   inviteGraphMemberSchema,
+  listThreadsQuerySchema,
+  markNotificationsReadSchema,
   restoreGraphSchema,
   revisionParamSchema,
+  updateCommentSchema,
   updateConnectionSchema,
   updateConnectionTypeSchema,
   updateGraphAccessSchema,
@@ -24,9 +29,12 @@ import {
   updatePersonPropertyDefSchema,
   updatePersonSchema,
   updateSnapshotSchema,
+  updateThreadSchema,
 } from '@connections/shared';
 import type { GraphService } from '../services/graphService.js';
 import type { HistoryService } from '../services/historyService.js';
+import type { CommentService } from '../services/commentService.js';
+import type { NotificationService } from '../services/notificationService.js';
 import type { MutationActor } from '../services/eventRecorder.js';
 import type { PermissionService } from '../services/permissionService.js';
 import type { WorkspaceService } from '../services/workspaceService.js';
@@ -55,6 +63,8 @@ export function registerApiRoutes(
   fastify: FastifyInstance,
   graphService: GraphService,
   historyService: HistoryService,
+  commentService: CommentService,
+  notificationService: NotificationService,
   permissionService: PermissionService,
   workspaceService: WorkspaceService,
   realtime: RealtimeGateway,
@@ -358,6 +368,23 @@ export function registerApiRoutes(
       const result = await permissionService.inviteToGraph(request.params.graphId, actor, input);
       if (result.affectedUserId) {
         await realtime.notifyUserAccessChanged(request.params.graphId, result.affectedUserId);
+        if (result.affectedUserId !== actor.id) {
+          const { graph } = await permissionService.resolveRole(request.params.graphId, actor.id);
+          const notif = await notificationService.createNotification({
+            userId: result.affectedUserId,
+            graphId: request.params.graphId,
+            kind: 'invite',
+            payload: {
+              graphSlug: graph.slug,
+              graphName: graph.name,
+              actorName: actor.displayName,
+              actorColor: actor.color,
+              role: result.member?.role ?? input.role,
+              snippet: `Added you to "${graph.name}" as ${result.member?.role ?? input.role}`,
+            },
+          });
+          realtime.emitNotification(notif);
+        }
       }
       return reply.status(201).send({
         member: result.member,
@@ -379,6 +406,23 @@ export function registerApiRoutes(
         role,
       );
       await realtime.notifyUserAccessChanged(request.params.graphId, result.affectedUserId);
+      if (result.affectedUserId !== actor.id) {
+        const { graph } = await permissionService.resolveRole(request.params.graphId, actor.id);
+        const notif = await notificationService.createNotification({
+          userId: result.affectedUserId,
+          graphId: request.params.graphId,
+          kind: 'role_changed',
+          payload: {
+            graphSlug: graph.slug,
+            graphName: graph.name,
+            actorName: actor.displayName,
+            actorColor: actor.color,
+            role,
+            snippet: `Changed your role on "${graph.name}" to ${role}`,
+          },
+        });
+        realtime.emitNotification(notif);
+      }
       return { member: result.member };
     },
   );
@@ -488,6 +532,7 @@ export function registerApiRoutes(
         personId: result.personId,
         deletedConnectionIds: result.deletedConnectionIds,
       });
+      realtime.emitDeletedThreads(request.params.graphId, result.deletedThreadIds);
       realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
         event: result.event,
       });
@@ -594,6 +639,7 @@ export function registerApiRoutes(
         reassignedToTypeId: result.reassignedToTypeId,
         deletedConnectionIds: result.deletedConnectionIds,
       });
+      realtime.emitDeletedThreads(request.params.graphId, result.deletedThreadIds);
       realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
         event: result.event,
       });
@@ -671,6 +717,7 @@ export function registerApiRoutes(
         revision: result.revision,
         connectionId: result.connectionId,
       });
+      realtime.emitDeletedThreads(request.params.graphId, result.deletedThreadIds);
       realtime.broadcastToGraph(request.params.graphId, 'history:event_recorded', {
         event: result.event,
       });
@@ -754,4 +801,188 @@ export function registerApiRoutes(
       return result;
     },
   );
+
+  // ==================== Comments, Threads & Notifications ====================
+
+  fastify.get<{
+    Params: { graphId: string };
+    Querystring: { status?: string };
+  }>('/api/graphs/:graphId/threads', async (request) => {
+    await permissionService.requireRole(
+      request.params.graphId,
+      request.authUser?.id ?? null,
+      'viewer',
+    );
+    const { status } = listThreadsQuerySchema.parse(request.query);
+    const threads = await commentService.listThreads(request.params.graphId, status);
+    return { threads };
+  });
+
+  fastify.post<{ Params: { graphId: string } }>(
+    '/api/graphs/:graphId/threads',
+    async (request, reply) => {
+      await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'commenter',
+      );
+      const input = createThreadSchema.parse(request.body);
+      const result = await commentService.createThread(
+        request.params.graphId,
+        input,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'thread:created', {
+        graphId: request.params.graphId,
+        thread: result.thread,
+      });
+      realtime.emitNotifications(result.notifications);
+      return reply.status(201).send(result.thread);
+    },
+  );
+
+  fastify.patch<{ Params: { graphId: string; threadId: string } }>(
+    '/api/graphs/:graphId/threads/:threadId',
+    async (request) => {
+      await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'commenter',
+      );
+      const patch = updateThreadSchema.parse(request.body);
+      const result = await commentService.updateThread(
+        request.params.graphId,
+        request.params.threadId,
+        patch,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'thread:updated', {
+        graphId: request.params.graphId,
+        thread: result.thread,
+      });
+      return result.thread;
+    },
+  );
+
+  fastify.delete<{ Params: { graphId: string; threadId: string } }>(
+    '/api/graphs/:graphId/threads/:threadId',
+    async (request) => {
+      const { role } = await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'commenter',
+      );
+      const result = await commentService.deleteThread(
+        request.params.graphId,
+        request.params.threadId,
+        getRequestActor(request),
+        role,
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'thread:deleted', {
+        graphId: request.params.graphId,
+        threadId: result.threadId,
+      });
+      return result;
+    },
+  );
+
+  fastify.post<{ Params: { graphId: string; threadId: string } }>(
+    '/api/graphs/:graphId/threads/:threadId/comments',
+    async (request, reply) => {
+      await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'commenter',
+      );
+      const input = createCommentSchema.parse(request.body);
+      const result = await commentService.addComment(
+        request.params.graphId,
+        request.params.threadId,
+        input,
+        getRequestActor(request),
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'comment:created', {
+        graphId: request.params.graphId,
+        threadId: request.params.threadId,
+        comment: result.comment,
+      });
+      realtime.emitNotifications(result.notifications);
+      return reply.status(201).send(result.comment);
+    },
+  );
+
+  fastify.patch<{ Params: { graphId: string; commentId: string } }>(
+    '/api/graphs/:graphId/comments/:commentId',
+    async (request) => {
+      const { role } = await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'commenter',
+      );
+      const patch = updateCommentSchema.parse(request.body);
+      const result = await commentService.updateComment(
+        request.params.graphId,
+        request.params.commentId,
+        patch,
+        getRequestActor(request),
+        role,
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'comment:updated', {
+        graphId: request.params.graphId,
+        threadId: result.comment.threadId,
+        comment: result.comment,
+      });
+      realtime.emitNotifications(result.notifications);
+      return result.comment;
+    },
+  );
+
+  fastify.delete<{ Params: { graphId: string; commentId: string } }>(
+    '/api/graphs/:graphId/comments/:commentId',
+    async (request) => {
+      const { role } = await permissionService.requireRole(
+        request.params.graphId,
+        request.authUser?.id ?? null,
+        'commenter',
+      );
+      const result = await commentService.deleteComment(
+        request.params.graphId,
+        request.params.commentId,
+        getRequestActor(request),
+        role,
+      );
+      realtime.broadcastToGraph(request.params.graphId, 'comment:deleted', {
+        graphId: request.params.graphId,
+        threadId: result.threadId,
+        commentId: result.commentId,
+        threadDeleted: result.threadDeleted,
+      });
+      if (result.threadDeleted) {
+        realtime.broadcastToGraph(request.params.graphId, 'thread:deleted', {
+          graphId: request.params.graphId,
+          threadId: result.threadId,
+        });
+      }
+      return result;
+    },
+  );
+
+  fastify.get<{ Querystring: { limit?: string; unreadOnly?: string } }>(
+    '/api/notifications',
+    async (request) => {
+      const user = requireAuthUser(request);
+      const limit = request.query.limit ? Number(request.query.limit) : undefined;
+      const unreadOnly = request.query.unreadOnly === 'true';
+      return notificationService.listNotifications(user.id, {
+        limit: Number.isFinite(limit) ? limit : undefined,
+        unreadOnly,
+      });
+    },
+  );
+
+  fastify.post('/api/notifications/mark-read', async (request) => {
+    const user = requireAuthUser(request);
+    const input = markNotificationsReadSchema.parse(request.body ?? {});
+    return notificationService.markRead(user.id, input);
+  });
 }

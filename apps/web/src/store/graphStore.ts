@@ -13,10 +13,10 @@ import type {
   Person,
   PersonPropertyDef,
 } from '@connections/shared';
-import { canEditGraph } from '@connections/shared';
+import { canCommentOnGraph, canEditGraph } from '@connections/shared';
 import { loadOrCreateIdentity, saveIdentity } from '../realtime/identity.js';
 
-export type ActiveTool = 'select' | 'add-person' | 'connect';
+export type ActiveTool = 'select' | 'add-person' | 'connect' | 'comment';
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
 export type ThemeMode = 'light' | 'dark';
 
@@ -263,13 +263,19 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         };
       }
       const editable = canEditGraph(role);
+      const commentable = canCommentOnGraph(role);
+      const nextTool = editable
+        ? s.activeTool
+        : commentable && s.activeTool === 'comment'
+          ? 'comment'
+          : 'select';
       return {
         graph: {
           ...s.graph,
           currentUserRole: role,
           linkAccess: linkAccess ?? s.graph.linkAccess,
         },
-        activeTool: editable ? s.activeTool : 'select',
+        activeTool: nextTool,
         quickConnectDraft: editable ? s.quickConnectDraft : null,
         schemaModalOpen: editable ? s.schemaModalOpen : false,
       };

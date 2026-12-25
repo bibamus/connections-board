@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-06` |
-| **Status** | `Planned` |
+| **Status** | ⏸️ `Deferred` |
 | **Priority** | `P2 — Medium` |
 | **Effort** | `L` |
 | **Milestone** | `M3 — Temporal & Deep Collaboration` |

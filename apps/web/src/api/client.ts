@@ -2,8 +2,12 @@ import type {
   AddWorkspaceMemberInput,
   AuthUser,
   BranchGraphInput,
+  Comment,
+  CommentThread,
+  CreateCommentInput,
   CreateGraphInput,
   CreateSnapshotInput,
+  CreateThreadInput,
   CreateWorkspaceInput,
   GraphDiff,
   GraphHistoryResponse,
@@ -18,8 +22,12 @@ import type {
   ImportGraphInput,
   InviteGraphMemberInput,
   LinkAccess,
+  MarkNotificationsReadInput,
+  NotificationsListResponse,
+  UpdateCommentInput,
   UpdateProfileInput,
   UpdateSnapshotInput,
+  UpdateThreadInput,
   UserSession,
   Workspace,
   WorkspaceMember,
@@ -374,6 +382,104 @@ export const apiClient = {
   async deleteWorkspace(workspaceId: string): Promise<void> {
     await request(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
       method: 'DELETE',
+    });
+  },
+
+  // ==================== Comments, Threads & Notifications ====================
+
+  async listThreads(
+    graphId: string,
+    status: 'open' | 'resolved' | 'all' = 'all',
+  ): Promise<CommentThread[]> {
+    const res = await request<{ threads: CommentThread[] }>(
+      `/api/graphs/${encodeURIComponent(graphId)}/threads?status=${encodeURIComponent(status)}`,
+    );
+    return res.threads;
+  },
+
+  async createThread(graphId: string, data: CreateThreadInput): Promise<CommentThread> {
+    return request<CommentThread>(`/api/graphs/${encodeURIComponent(graphId)}/threads`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  },
+
+  async updateThread(
+    graphId: string,
+    threadId: string,
+    patch: UpdateThreadInput,
+  ): Promise<CommentThread> {
+    return request<CommentThread>(
+      `/api/graphs/${encodeURIComponent(graphId)}/threads/${encodeURIComponent(threadId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  async deleteThread(graphId: string, threadId: string): Promise<{ threadId: string }> {
+    return request<{ threadId: string }>(
+      `/api/graphs/${encodeURIComponent(graphId)}/threads/${encodeURIComponent(threadId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async createComment(
+    graphId: string,
+    threadId: string,
+    data: CreateCommentInput,
+  ): Promise<Comment> {
+    return request<Comment>(
+      `/api/graphs/${encodeURIComponent(graphId)}/threads/${encodeURIComponent(threadId)}/comments`,
+      {
+        method: 'POST',
+        body: JSON.stringify(data),
+      },
+    );
+  },
+
+  async updateComment(
+    graphId: string,
+    commentId: string,
+    patch: UpdateCommentInput,
+  ): Promise<Comment> {
+    return request<Comment>(
+      `/api/graphs/${encodeURIComponent(graphId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    );
+  },
+
+  async deleteComment(
+    graphId: string,
+    commentId: string,
+  ): Promise<{ commentId: string; threadId: string; threadDeleted: boolean }> {
+    return request<{ commentId: string; threadId: string; threadDeleted: boolean }>(
+      `/api/graphs/${encodeURIComponent(graphId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' },
+    );
+  },
+
+  async listNotifications(options?: {
+    limit?: number;
+    unreadOnly?: boolean;
+  }): Promise<NotificationsListResponse> {
+    const params = new URLSearchParams();
+    if (options?.limit !== undefined) params.set('limit', String(options.limit));
+    if (options?.unreadOnly) params.set('unreadOnly', 'true');
+    const qs = params.toString();
+    return request<NotificationsListResponse>(`/api/notifications${qs ? `?${qs}` : ''}`);
+  },
+
+  async markNotificationsRead(
+    input: MarkNotificationsReadInput,
+  ): Promise<{ updatedCount: number; unreadCount: number }> {
+    return request<{ updatedCount: number; unreadCount: number }>('/api/notifications/mark-read', {
+      method: 'POST',
+      body: JSON.stringify(input),
     });
   },
 };

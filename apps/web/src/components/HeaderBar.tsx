@@ -8,6 +8,7 @@ import {
   Eye,
   Filter,
   History,
+  MessageSquare,
   Moon,
   MoreHorizontal,
   PanelRight,
@@ -26,20 +27,24 @@ import {
 import { useGraphStore } from '../store/graphStore.js';
 import { useAnalyticsStore } from '../store/analyticsStore.js';
 import { useHistoryStore } from '../store/historyStore.js';
+import { useCommentsStore } from '../store/commentsStore.js';
 import { useAuthStore } from '../store/authStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { COLLABORATOR_COLORS } from '../realtime/identity.js';
 import { apiClient } from '../api/client.js';
 import { getInitials } from '../engine/geometry.js';
 import { AccountMenu } from './AccountMenu.js';
+import { NotificationBell } from './comments/NotificationBell.js';
 import ui from './ui.module.css';
 import styles from './HeaderBar.module.css';
 
 interface HeaderBarProps {
   onBackHome: () => void;
+  onNavigate: (path: string) => void;
+  onFocusThread: (threadId: string) => void;
 }
 
-export function HeaderBar({ onBackHome }: HeaderBarProps) {
+export function HeaderBar({ onBackHome, onNavigate, onFocusThread }: HeaderBarProps) {
   const graph = useGraphStore((s) => s.graph);
   const connectionStatus = useGraphStore((s) => s.connectionStatus);
   const roster = useGraphStore((s) => s.roster);
@@ -67,6 +72,12 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
   const previewRevision = useHistoryStore((s) => s.previewRevision);
   const toggleHistory = useHistoryStore((s) => s.toggleDrawer);
   const closeHistory = useHistoryStore((s) => s.closeDrawer);
+  const commentsDrawerOpen = useCommentsStore((s) => s.drawerOpen);
+  const toggleCommentsDrawer = useCommentsStore((s) => s.toggleDrawer);
+  const closeCommentsDrawer = useCommentsStore((s) => s.closeDrawer);
+  const openThreadsCount = useCommentsStore(
+    (s) => s.threads.filter((t) => t.status === 'open').length,
+  );
   const openSchemaModal = useGraphStore((s) => s.openSchemaModal);
   const openShareModal = useGraphStore((s) => s.openShareModal);
   const pushToast = useGraphStore((s) => s.pushToast);
@@ -414,6 +425,8 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
           <Share2 size={14} /> Share
         </button>
 
+        <NotificationBell onNavigate={onNavigate} onFocusThread={onFocusThread} />
+
         <AccountMenu />
 
         <DropdownMenu.Root>
@@ -456,9 +469,32 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
 
         <button
           type="button"
+          className={`${ui.btn} ${commentsDrawerOpen ? ui.btnActive : ''}`}
+          style={{ padding: openThreadsCount > 0 ? '0 9px' : '0', width: openThreadsCount > 0 ? 'auto' : 34 }}
+          onClick={() => {
+            if (!commentsDrawerOpen) {
+              setInspectorOpen(false);
+              closeHistory();
+            }
+            toggleCommentsDrawer(graph.id);
+          }}
+          title="Toggle Comments & Activity Feed"
+          aria-label="Toggle Comments and Activity Feed"
+        >
+          <MessageSquare size={15} />
+          {openThreadsCount > 0 && (
+            <span className={styles.filterCount}>{openThreadsCount}</span>
+          )}
+        </button>
+
+        <button
+          type="button"
           className={`${ui.btn} ${ui.btnIcon} ${historyOpen || previewRevision !== null ? ui.btnActive : ''}`}
           onClick={() => {
-            if (!historyOpen) setInspectorOpen(false);
+            if (!historyOpen) {
+              setInspectorOpen(false);
+              closeCommentsDrawer();
+            }
             toggleHistory(graph.id);
           }}
           title="Toggle Version History & Snapshots"
@@ -479,7 +515,10 @@ export function HeaderBar({ onBackHome }: HeaderBarProps) {
           type="button"
           className={`${ui.btn} ${ui.btnIcon} ${inspectorOpen ? ui.btnActive : ''}`}
           onClick={() => {
-            if (!inspectorOpen) closeHistory();
+            if (!inspectorOpen) {
+              closeHistory();
+              closeCommentsDrawer();
+            }
             setInspectorOpen(!inspectorOpen);
           }}
           title="Toggle Inspector Panel"

@@ -2,27 +2,35 @@ import { io, type Socket } from 'socket.io-client';
 import type {
   ClientToServerEvents,
   CollaboratorIdentity,
+  Comment,
+  CommentThread,
   Connection,
   ConnectionType,
+  CreateCommentInput,
   CreateConnectionInput,
   CreateConnectionTypeInput,
   CreatePersonInput,
   CreatePersonPropertyDefInput,
+  CreateThreadInput,
   DeleteConnectionTypeOptions,
   NodePositionUpdate,
   Person,
   PersonPropertyDef,
   ServerToClientEvents,
+  SimpleSocketAck,
   SocketAck,
   UndoRedoAckData,
+  UpdateCommentInput,
   UpdateConnectionInput,
   UpdateConnectionTypeInput,
   UpdateGraphInput,
   UpdatePersonInput,
   UpdatePersonPropertyDefInput,
+  UpdateThreadInput,
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { useHistoryStore } from '../store/historyStore.js';
+import { useCommentsStore } from '../store/commentsStore.js';
 
 type TypedClientSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -84,6 +92,38 @@ class RealtimeClient {
 
     socket.on('history:event_recorded', ({ event }) => {
       useHistoryStore.getState().prependLiveEvent(event);
+    });
+
+    // Comments & Personal Notifications
+    socket.on('thread:created', ({ graphId, thread }) => {
+      useCommentsStore.getState().applyThreadCreated(graphId, thread);
+    });
+    socket.on('thread:updated', ({ graphId, thread }) => {
+      useCommentsStore.getState().applyThreadUpdated(graphId, thread);
+    });
+    socket.on('thread:deleted', ({ graphId, threadId }) => {
+      useCommentsStore.getState().applyThreadDeleted(graphId, threadId);
+    });
+    socket.on('comment:created', ({ graphId, threadId, comment }) => {
+      useCommentsStore.getState().applyCommentCreated(graphId, threadId, comment);
+    });
+    socket.on('comment:updated', ({ graphId, threadId, comment }) => {
+      useCommentsStore.getState().applyCommentUpdated(graphId, threadId, comment);
+    });
+    socket.on('comment:deleted', ({ graphId, threadId, commentId, threadDeleted }) => {
+      useCommentsStore
+        .getState()
+        .applyCommentDeleted(graphId, threadId, commentId, threadDeleted);
+    });
+    socket.on('notification:new', ({ notification }) => {
+      useCommentsStore.getState().prependNotification(notification);
+      const label =
+        notification.kind === 'mention'
+          ? `${notification.payload.actorName} mentioned you: "${notification.payload.snippet}"`
+          : notification.kind === 'thread_reply'
+            ? `${notification.payload.actorName} replied: "${notification.payload.snippet}"`
+            : `${notification.payload.actorName}: ${notification.payload.snippet}`;
+      useGraphStore.getState().pushToast('info', label);
     });
 
     socket.on('access:role_changed', ({ graphId, role, linkAccess, reason }) => {
@@ -206,6 +246,10 @@ class RealtimeClient {
     if (!this.socket) return;
     this.socket.disconnect();
     this.socket.connect();
+  }
+
+  connectForNotifications(): void {
+    this.ensureSocket();
   }
 
   updateIdentity(collaborator: CollaboratorIdentity): void {
@@ -431,6 +475,73 @@ class RealtimeClient {
   async deletePersonPropertyDef(defId: string) {
     return this.emitWithAck<{ defId: string }>((socket, graphId, resolve) => {
       socket.emit('person_property_def:delete', { graphId, defId }, resolve);
+    });
+  }
+
+  // ==================== Comments & Threads ====================
+
+  private async emitSimpleWithAck<T>(
+    executor: (
+      socket: TypedClientSocket,
+      graphId: string,
+      resolve: (ack: SimpleSocketAck<T>) => void,
+    ) => void,
+  ): Promise<T | null> {
+    const graphId = this.activeGraphId;
+    if (!graphId) return null;
+    const socket = this.ensureSocket();
+
+    const ack = await new Promise<SimpleSocketAck<T>>((resolve) => {
+      executor(socket, graphId, resolve);
+    });
+
+    if (!ack.ok) {
+      const msg = ack.details?.[0]?.message ?? ack.error;
+      useGraphStore.getState().pushToast('error', msg);
+      return null;
+    }
+    return ack.data;
+  }
+
+  async createThread(data: CreateThreadInput): Promise<CommentThread | null> {
+    return this.emitSimpleWithAck<CommentThread>((socket, graphId, resolve) => {
+      socket.emit('thread:create', { graphId, data }, resolve);
+    });
+  }
+
+  async updateThread(threadId: string, patch: UpdateThreadInput): Promise<CommentThread | null> {
+    return this.emitSimpleWithAck<CommentThread>((socket, graphId, resolve) => {
+      socket.emit('thread:update', { graphId, threadId, patch }, resolve);
+    });
+  }
+
+  async deleteThread(threadId: string): Promise<{ threadId: string } | null> {
+    return this.emitSimpleWithAck<{ threadId: string }>((socket, graphId, resolve) => {
+      socket.emit('thread:delete', { graphId, threadId }, resolve);
+    });
+  }
+
+  async createComment(threadId: string, data: CreateCommentInput): Promise<Comment | null> {
+    return this.emitSimpleWithAck<Comment>((socket, graphId, resolve) => {
+      socket.emit('comment:create', { graphId, threadId, data }, resolve);
+    });
+  }
+
+  async updateComment(commentId: string, patch: UpdateCommentInput): Promise<Comment | null> {
+    return this.emitSimpleWithAck<Comment>((socket, graphId, resolve) => {
+      socket.emit('comment:update', { graphId, commentId, patch }, resolve);
+    });
+  }
+
+  async deleteComment(
+    commentId: string,
+  ): Promise<{ commentId: string; threadId: string; threadDeleted: boolean } | null> {
+    return this.emitSimpleWithAck<{
+      commentId: string;
+      threadId: string;
+      threadDeleted: boolean;
+    }>((socket, graphId, resolve) => {
+      socket.emit('comment:delete', { graphId, commentId }, resolve);
     });
   }
 }

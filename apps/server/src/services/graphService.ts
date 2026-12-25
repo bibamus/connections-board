@@ -35,6 +35,7 @@ import {
 } from '@connections/shared';
 import type { AppDatabase } from '../db/index.js';
 import {
+  commentThreads,
   connectionTypes,
   connections,
   graphMembers,
@@ -816,6 +817,7 @@ export class GraphService {
     revision: number;
     personId: string;
     deletedConnectionIds: string[];
+    deletedThreadIds: string[];
     event: GraphEventEntry;
   }> {
     const [existingRow] = await this.db
@@ -842,6 +844,22 @@ export class GraphService {
     const existingPerson = mapPerson(existingRow);
     const relatedConnections = relatedRows.map(mapConnection);
     const deletedConnectionIds = relatedConnections.map((c) => c.id);
+
+    const cascadedThreads = await this.db
+      .select({ id: commentThreads.id })
+      .from(commentThreads)
+      .where(
+        and(
+          eq(commentThreads.graphId, graphId),
+          deletedConnectionIds.length > 0
+            ? or(
+                eq(commentThreads.personId, personId),
+                inArray(commentThreads.connectionId, deletedConnectionIds),
+              )
+            : eq(commentThreads.personId, personId),
+        ),
+      );
+    const deletedThreadIds = cascadedThreads.map((t) => t.id);
 
     const [deleted] = await this.db
       .delete(people)
@@ -881,6 +899,7 @@ export class GraphService {
       revision,
       personId: deleted.id,
       deletedConnectionIds,
+      deletedThreadIds,
       event,
     };
   }
@@ -1119,6 +1138,7 @@ export class GraphService {
     typeId: string;
     reassignedToTypeId?: string;
     deletedConnectionIds: string[];
+    deletedThreadIds: string[];
     event: GraphEventEntry;
   }> {
     const [existing] = await this.db
@@ -1137,6 +1157,7 @@ export class GraphService {
     const dependentMapped = dependentRows.map(mapConnection);
 
     let deletedConnectionIds: string[] = [];
+    let deletedThreadIds: string[] = [];
     let restoredConnections: Connection[] = [];
     let reassignedConnectionIds: string[] = [];
     let reassignedToTypeId: string | undefined;
@@ -1166,6 +1187,21 @@ export class GraphService {
         reassignedToTypeId = options.reassignToTypeId;
         reassignedConnectionIds = dependentMapped.map((c) => c.id);
       } else if (options?.deleteConnections) {
+        const dependentIds = dependentMapped.map((c) => c.id);
+        const cascadedThreads =
+          dependentIds.length > 0
+            ? await this.db
+                .select({ id: commentThreads.id })
+                .from(commentThreads)
+                .where(
+                  and(
+                    eq(commentThreads.graphId, graphId),
+                    inArray(commentThreads.connectionId, dependentIds),
+                  ),
+                )
+            : [];
+        deletedThreadIds = cascadedThreads.map((t) => t.id);
+
         const removed = await this.db
           .delete(connections)
           .where(and(eq(connections.graphId, graphId), eq(connections.typeId, typeId)))
@@ -1213,7 +1249,14 @@ export class GraphService {
     });
     await this.maybeRecordKeyframe(graphId, revision, actor);
 
-    return { revision, typeId, reassignedToTypeId, deletedConnectionIds, event };
+    return {
+      revision,
+      typeId,
+      reassignedToTypeId,
+      deletedConnectionIds,
+      deletedThreadIds,
+      event,
+    };
   }
 
   private assertUniquePropertyKeys(defs: Array<{ key: string }>): void {
@@ -1414,7 +1457,12 @@ export class GraphService {
     graphId: string,
     connectionId: string,
     actor?: MutationActor,
-  ): Promise<{ revision: number; connectionId: string; event: GraphEventEntry }> {
+  ): Promise<{
+    revision: number;
+    connectionId: string;
+    deletedThreadIds: string[];
+    event: GraphEventEntry;
+  }> {
     const [existing] = await this.db
       .select()
       .from(connections)
@@ -1436,6 +1484,12 @@ export class GraphService {
     const nameMap = new Map(endpointRows.map((p) => [p.id, p.name]));
     const srcName = nameMap.get(existing.sourcePersonId);
     const tgtName = nameMap.get(existing.targetPersonId);
+
+    const cascadedThreads = await this.db
+      .select({ id: commentThreads.id })
+      .from(commentThreads)
+      .where(and(eq(commentThreads.graphId, graphId), eq(commentThreads.connectionId, connectionId)));
+    const deletedThreadIds = cascadedThreads.map((t) => t.id);
 
     const [deleted] = await this.db
       .delete(connections)
@@ -1463,7 +1517,7 @@ export class GraphService {
     });
     await this.maybeRecordKeyframe(graphId, revision, actor);
 
-    return { revision, connectionId: deleted.id, event };
+    return { revision, connectionId: deleted.id, deletedThreadIds, event };
   }
 
   // ==================== Person Property Definitions ====================

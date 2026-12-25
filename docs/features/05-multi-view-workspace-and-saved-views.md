@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-05` |
-| **Status** | `Planned` |
+| **Status** | ⏸️ `Deferred` |
 | **Priority** | `P1 — High` |
 | **Effort** | `L` |
 | **Milestone** | `M2 — Intelligence & Power Workflows` |

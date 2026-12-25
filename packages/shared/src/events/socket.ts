@@ -11,6 +11,13 @@ import type {
   PersonPropertyDef,
 } from '../types/domain.js';
 import type { GraphEventEntry, UndoRedoAckData } from '../types/history.js';
+import type { Comment, CommentThread, Notification } from '../types/comments.js';
+import type {
+  CreateCommentInput,
+  CreateThreadInput,
+  UpdateCommentInput,
+  UpdateThreadInput,
+} from '../schemas/comments.js';
 import type {
   CreateConnectionInput,
   CreateConnectionTypeInput,
@@ -26,6 +33,10 @@ import type {
 
 export type SocketAck<T = undefined> =
   | { ok: true; revision: number; data: T; event?: GraphEventEntry }
+  | { ok: false; error: string; details?: Array<{ key?: string; message: string }> };
+
+export type SimpleSocketAck<T = undefined> =
+  | { ok: true; data: T }
   | { ok: false; error: string; details?: Array<{ key?: string; message: string }> };
 
 export interface ClientToServerEvents {
@@ -110,6 +121,34 @@ export interface ClientToServerEvents {
     ack: (res: SocketAck<UndoRedoAckData>) => void,
   ) => void;
 
+  // Comments & Threads
+  'thread:create': (
+    payload: { graphId: string; data: CreateThreadInput },
+    ack: (res: SimpleSocketAck<CommentThread>) => void,
+  ) => void;
+  'thread:update': (
+    payload: { graphId: string; threadId: string; patch: UpdateThreadInput },
+    ack: (res: SimpleSocketAck<CommentThread>) => void,
+  ) => void;
+  'thread:delete': (
+    payload: { graphId: string; threadId: string },
+    ack: (res: SimpleSocketAck<{ threadId: string }>) => void,
+  ) => void;
+  'comment:create': (
+    payload: { graphId: string; threadId: string; data: CreateCommentInput },
+    ack: (res: SimpleSocketAck<Comment>) => void,
+  ) => void;
+  'comment:update': (
+    payload: { graphId: string; commentId: string; patch: UpdateCommentInput },
+    ack: (res: SimpleSocketAck<Comment>) => void,
+  ) => void;
+  'comment:delete': (
+    payload: { graphId: string; commentId: string },
+    ack: (
+      res: SimpleSocketAck<{ commentId: string; threadId: string; threadDeleted: boolean }>,
+    ) => void,
+  ) => void;
+
   // Ephemeral presence events
   'presence:cursor': (payload: { graphId: string; cursor: { x: number; y: number } | null }) => void;
   'presence:selection': (payload: {
@@ -157,6 +196,20 @@ export interface ServerToClientEvents {
     actorName: string;
   }) => void;
   'history:event_recorded': (payload: { event: GraphEventEntry }) => void;
+
+  // Comments & Personal Notifications
+  'thread:created': (payload: { graphId: string; thread: CommentThread }) => void;
+  'thread:updated': (payload: { graphId: string; thread: CommentThread }) => void;
+  'thread:deleted': (payload: { graphId: string; threadId: string }) => void;
+  'comment:created': (payload: { graphId: string; threadId: string; comment: Comment }) => void;
+  'comment:updated': (payload: { graphId: string; threadId: string; comment: Comment }) => void;
+  'comment:deleted': (payload: {
+    graphId: string;
+    threadId: string;
+    commentId: string;
+    threadDeleted: boolean;
+  }) => void;
+  'notification:new': (payload: { notification: Notification }) => void;
 
   'access:role_changed': (payload: {
     graphId: string;

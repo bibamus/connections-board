@@ -5,26 +5,33 @@ import {
   type AuthUser,
   type ClientToServerEvents,
   type CollaboratorPresence,
+  type GraphRole,
   type GraphSnapshot,
   type LinkAccess,
+  type Notification,
   type ServerToClientEvents,
   type SocketAck,
   batchPositionsSchema,
   canEditGraph,
+  createCommentSchema,
   createConnectionSchema,
   createConnectionTypeSchema,
   createPersonPropertyDefSchema,
   createPersonSchema,
+  createThreadSchema,
   deleteConnectionTypeOptionsSchema,
   historyUndoRedoSchema,
+  updateCommentSchema,
   updateConnectionSchema,
   updateConnectionTypeSchema,
   updateGraphSchema,
   updatePersonPropertyDefSchema,
   updatePersonSchema,
+  updateThreadSchema,
 } from '@connections/shared';
 import type { GraphService } from '../services/graphService.js';
 import type { HistoryService, UndoRedoBroadcast } from '../services/historyService.js';
+import type { CommentService } from '../services/commentService.js';
 import type { MutationActor } from '../services/eventRecorder.js';
 import {
   type AuthService,
@@ -57,6 +64,10 @@ function roomName(graphId: string): string {
   return `graph:${graphId}`;
 }
 
+function userRoomName(userId: string): string {
+  return `user:${userId}`;
+}
+
 function formatError(err: unknown): {
   ok: false;
   error: string;
@@ -85,6 +96,7 @@ export class RealtimeGateway {
     httpServer: HttpServer,
     private readonly graphService: GraphService,
     private readonly historyService: HistoryService,
+    private readonly commentService: CommentService,
     private readonly authService: AuthService,
     private readonly permissionService: PermissionService,
     clientOrigin: string,
@@ -129,6 +141,22 @@ export class RealtimeGateway {
     ...args: Parameters<ServerToClientEvents[E]>
   ): void {
     this.io.to(roomName(graphId)).emit(event, ...args);
+  }
+
+  emitNotification(notification: Notification): void {
+    this.io.to(userRoomName(notification.userId)).emit('notification:new', { notification });
+  }
+
+  emitNotifications(notifications: Notification[]): void {
+    for (const notification of notifications) {
+      this.emitNotification(notification);
+    }
+  }
+
+  emitDeletedThreads(graphId: string, threadIds: string[]): void {
+    for (const threadId of threadIds) {
+      this.io.to(roomName(graphId)).emit('thread:deleted', { graphId, threadId });
+    }
   }
 
   async broadcastImportedSnapshot(graphId: string, snapshot: GraphSnapshot): Promise<void> {
@@ -317,9 +345,24 @@ export class RealtimeGateway {
     await this.permissionService.requireRole(graphId, socket.data.user?.id ?? null, 'editor');
   }
 
+  private async requireCommenter(
+    socket: TypedServerSocket,
+    graphId: string,
+  ): Promise<{ role: GraphRole }> {
+    const { role } = await this.permissionService.requireRole(
+      graphId,
+      socket.data.user?.id ?? null,
+      'commenter',
+    );
+    return { role };
+  }
+
   private setupHandlers(): void {
     this.io.on('connection', (socket) => {
       this.socketRooms.set(socket.id, new Set());
+      if (socket.data.user) {
+        void socket.join(userRoomName(socket.data.user.id));
+      }
 
       socket.on('room:join', async ({ graphId, collaborator }, ack) => {
         try {
@@ -465,6 +508,7 @@ export class RealtimeGateway {
             personId: result.personId,
             deletedConnectionIds: result.deletedConnectionIds,
           });
+          this.emitDeletedThreads(graphId, result.deletedThreadIds);
           this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
           ack({
             ok: true,
@@ -551,6 +595,7 @@ export class RealtimeGateway {
             revision: result.revision,
             connectionId: result.connectionId,
           });
+          this.emitDeletedThreads(graphId, result.deletedThreadIds);
           this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
           ack({
             ok: true,
@@ -629,6 +674,7 @@ export class RealtimeGateway {
             reassignedToTypeId: result.reassignedToTypeId,
             deletedConnectionIds: result.deletedConnectionIds,
           });
+          this.emitDeletedThreads(graphId, result.deletedThreadIds);
           this.io.to(roomName(graphId)).emit('history:event_recorded', { event: result.event });
           ack({
             ok: true,
@@ -750,6 +796,126 @@ export class RealtimeGateway {
             },
             event: result.event,
           });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      // ==================== Comments & Threads ====================
+
+      socket.on('thread:create', async ({ graphId, data }, ack) => {
+        try {
+          await this.requireCommenter(socket, graphId);
+          const validated = createThreadSchema.parse(data);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.commentService.createThread(graphId, validated, actor);
+          this.io.to(roomName(graphId)).emit('thread:created', {
+            graphId,
+            thread: result.thread,
+          });
+          this.emitNotifications(result.notifications);
+          ack({ ok: true, data: result.thread });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      socket.on('thread:update', async ({ graphId, threadId, patch }, ack) => {
+        try {
+          await this.requireCommenter(socket, graphId);
+          const validated = updateThreadSchema.parse(patch);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.commentService.updateThread(
+            graphId,
+            threadId,
+            validated,
+            actor,
+          );
+          this.io.to(roomName(graphId)).emit('thread:updated', {
+            graphId,
+            thread: result.thread,
+          });
+          ack({ ok: true, data: result.thread });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      socket.on('thread:delete', async ({ graphId, threadId }, ack) => {
+        try {
+          const { role } = await this.requireCommenter(socket, graphId);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.commentService.deleteThread(graphId, threadId, actor, role);
+          this.io.to(roomName(graphId)).emit('thread:deleted', {
+            graphId,
+            threadId: result.threadId,
+          });
+          ack({ ok: true, data: result });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      socket.on('comment:create', async ({ graphId, threadId, data }, ack) => {
+        try {
+          await this.requireCommenter(socket, graphId);
+          const validated = createCommentSchema.parse(data);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.commentService.addComment(graphId, threadId, validated, actor);
+          this.io.to(roomName(graphId)).emit('comment:created', {
+            graphId,
+            threadId,
+            comment: result.comment,
+          });
+          this.emitNotifications(result.notifications);
+          ack({ ok: true, data: result.comment });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      socket.on('comment:update', async ({ graphId, commentId, patch }, ack) => {
+        try {
+          const { role } = await this.requireCommenter(socket, graphId);
+          const validated = updateCommentSchema.parse(patch);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.commentService.updateComment(
+            graphId,
+            commentId,
+            validated,
+            actor,
+            role,
+          );
+          this.io.to(roomName(graphId)).emit('comment:updated', {
+            graphId,
+            threadId: result.comment.threadId,
+            comment: result.comment,
+          });
+          this.emitNotifications(result.notifications);
+          ack({ ok: true, data: result.comment });
+        } catch (err) {
+          ack(formatError(err));
+        }
+      });
+
+      socket.on('comment:delete', async ({ graphId, commentId }, ack) => {
+        try {
+          const { role } = await this.requireCommenter(socket, graphId);
+          const actor = this.getSocketActor(socket, graphId);
+          const result = await this.commentService.deleteComment(graphId, commentId, actor, role);
+          this.io.to(roomName(graphId)).emit('comment:deleted', {
+            graphId,
+            threadId: result.threadId,
+            commentId: result.commentId,
+            threadDeleted: result.threadDeleted,
+          });
+          if (result.threadDeleted) {
+            this.io.to(roomName(graphId)).emit('thread:deleted', {
+              graphId,
+              threadId: result.threadId,
+            });
+          }
+          ack({ ok: true, data: result });
         } catch (err) {
           ack(formatError(err));
         }

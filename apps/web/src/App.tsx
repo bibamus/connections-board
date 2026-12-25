@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { canEditGraph } from '@connections/shared';
+import { canCommentOnGraph, canEditGraph } from '@connections/shared';
 import { ApiError, apiClient } from './api/client.js';
 import { useGraphStore } from './store/graphStore.js';
 import { useAnalyticsStore } from './store/analyticsStore.js';
 import { useHistoryStore } from './store/historyStore.js';
+import { useCommentsStore } from './store/commentsStore.js';
 import { useAuthStore } from './store/authStore.js';
 import { realtimeClient } from './realtime/socketClient.js';
 import { GraphCanvas, type GraphCanvasHandle } from './engine/GraphCanvas.js';
@@ -13,6 +14,7 @@ import { CanvasToolbar } from './components/CanvasToolbar.js';
 import { InspectorPanel } from './components/InspectorPanel.js';
 import { HistoryDrawer } from './components/HistoryDrawer.js';
 import { HistoryPreviewBanner } from './components/HistoryPreviewBanner.js';
+import { CommentsAndActivityDrawer } from './components/comments/CommentsAndActivityDrawer.js';
 import { AnalyticsPanel } from './components/AnalyticsPanel.js';
 import { CanvasAnalyticsOverlay } from './components/CanvasAnalyticsOverlay.js';
 import { SchemaManagerModal } from './components/SchemaManagerModal.js';
@@ -86,6 +88,17 @@ export function App() {
     void hydrateAuth();
   }, [hydrateAuth]);
 
+  // Fetch user notifications and keep personal Socket.IO room connected while authenticated
+  useEffect(() => {
+    if (authStatus === 'loading') return;
+    if (authUser) {
+      realtimeClient.connectForNotifications();
+      void useCommentsStore.getState().fetchNotifications(authUser.id);
+    } else {
+      useCommentsStore.getState().clearNotifications();
+    }
+  }, [authUser, authStatus]);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
@@ -109,6 +122,7 @@ export function App() {
       realtimeClient.leaveGraph();
       useAnalyticsStore.getState().resetForGraph();
       useHistoryStore.getState().resetForGraph();
+      useCommentsStore.getState().resetForGraph();
       hydratedAnalyticsGraphIdRef.current = null;
       setLoadError(null);
       setAccessRevokedReason(null);
@@ -129,11 +143,19 @@ export function App() {
         if (hydratedAnalyticsGraphIdRef.current !== snapshot.id) {
           analytics.resetForGraph();
           useHistoryStore.getState().resetForGraph();
+          useCommentsStore.getState().resetForGraph();
           hydratedAnalyticsGraphIdRef.current = snapshot.id;
           analytics.hydrateFromUrl(snapshot, window.location.search);
         }
         setSnapshot(snapshot);
         realtimeClient.joinGraph(snapshot.id);
+        void useCommentsStore.getState().fetchThreads(snapshot.id).then(() => {
+          const activeThread = useCommentsStore.getState().activeThreadId;
+          if (activeThread) {
+            requestAnimationFrame(() => canvasRef.current?.focusThread(activeThread));
+          }
+        });
+        void useCommentsStore.getState().fetchMentionableMembers(snapshot.id);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -183,8 +205,10 @@ export function App() {
       const state = useGraphStore.getState();
       const analytics = useAnalyticsStore.getState();
       const history = useHistoryStore.getState();
+      const comments = useCommentsStore.getState();
       const inPreview = history.previewRevision !== null;
       const editable = canEditGraph(state.graph?.currentUserRole) && !inPreview;
+      const commentable = canCommentOnGraph(state.graph?.currentUserRole) && !inPreview;
 
       // Collaborative Undo (Cmd/Ctrl+Z) & Redo (Cmd/Ctrl+Shift+Z or Ctrl+Y)
       if ((e.metaKey || e.ctrlKey) && !e.altKey) {
@@ -212,6 +236,9 @@ export function App() {
       }
 
       if (e.key === 'Escape') {
+        if (comments.activeThreadId || comments.draftAnchor) {
+          comments.closePopover();
+        }
         if (history.previewRevision !== null) {
           history.exitPreview();
           return;
@@ -232,6 +259,8 @@ export function App() {
         state.setActiveTool('add-person');
       } else if (e.key === '3' && editable) {
         state.setActiveTool('connect');
+      } else if (e.key.toLowerCase() === 'c' && !e.metaKey && !e.ctrlKey && !e.altKey && commentable) {
+        state.setActiveTool(state.activeTool === 'comment' ? 'select' : 'comment');
       } else if (e.key.toLowerCase() === 'p' && !e.metaKey && !e.ctrlKey && editable) {
         state.setPhysicsEnabled(!state.physicsEnabled);
       } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey) {
@@ -279,7 +308,10 @@ export function App() {
   if (!routeSlug) {
     return (
       <>
-        <GraphHome onOpenGraph={(slug) => navigate(`/g/${encodeURIComponent(slug)}`)} />
+        <GraphHome
+          onOpenGraph={(slug) => navigate(`/g/${encodeURIComponent(slug)}`)}
+          onNavigate={navigate}
+        />
         <AuthModal onNavigate={navigate} />
         <ProfileModal />
         <ToastStack />
@@ -343,7 +375,11 @@ export function App() {
 
   return (
     <div className={styles.workspace}>
-      <HeaderBar onBackHome={() => navigate('/')} />
+      <HeaderBar
+        onBackHome={() => navigate('/')}
+        onNavigate={navigate}
+        onFocusThread={(tid) => canvasRef.current?.focusThread(tid)}
+      />
 
       <div className={styles.main}>
         <AnalyticsPanel
@@ -376,6 +412,12 @@ export function App() {
             }
           />
         </div>
+
+        <CommentsAndActivityDrawer
+          onFocusPerson={(pid) => canvasRef.current?.focusPerson(pid)}
+          onFocusConnection={(cid) => canvasRef.current?.focusConnection(cid)}
+          onFocusThread={(tid) => canvasRef.current?.focusThread(tid)}
+        />
 
         <HistoryDrawer />
 

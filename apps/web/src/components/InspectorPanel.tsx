@@ -6,6 +6,8 @@ import {
   Crosshair,
   GitCommitHorizontal,
   Link2,
+  MessageSquare,
+  MessageSquarePlus,
   Pin,
   PinOff,
   Plus,
@@ -23,14 +25,19 @@ import {
   type Person,
   type PropertyBag,
   type PropertyValue,
+  canCommentOnGraph,
   canEditGraph,
 } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { useAnalyticsStore } from '../store/analyticsStore.js';
+import { useCommentsStore } from '../store/commentsStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
 import { getInitials } from '../engine/geometry.js';
 import { computeAutoLayout, type ClusterBadge } from '../engine/layouts/index.js';
 import { DynamicPropertyFields } from './DynamicPropertyFields.js';
+import { CommentComposer } from './comments/CommentComposer.js';
+import { CommentThreadCard } from './comments/CommentThreadCard.js';
+import commentStyles from './comments/Comments.module.css';
 import ui from './ui.module.css';
 import styles from './InspectorPanel.module.css';
 
@@ -744,6 +751,13 @@ function PersonInspector({
             })
           )}
         </div>
+
+        <hr className={ui.divider} />
+
+        <EntityCommentsSection
+          anchor={{ anchorType: 'person', personId: person.id }}
+          onFocusPerson={onFocusPerson}
+        />
       </div>
 
       {!readOnly && (
@@ -966,6 +980,13 @@ function ConnectionInspector({
             }
           />
         </div>
+
+        <hr className={ui.divider} />
+
+        <EntityCommentsSection
+          anchor={{ anchorType: 'connection', connectionId: connection.id }}
+          onFocusPerson={onSelectPerson}
+        />
       </div>
 
       {!readOnly && (
@@ -981,5 +1002,100 @@ function ConnectionInspector({
         </div>
       )}
     </aside>
+  );
+}
+
+function EntityCommentsSection({
+  anchor,
+  onFocusPerson,
+}: {
+  anchor:
+    | { anchorType: 'person'; personId: string }
+    | { anchorType: 'connection'; connectionId: string };
+  onFocusPerson: (personId: string) => void;
+}) {
+  const graph = useGraphStore((s) => s.graph);
+  const threads = useCommentsStore((s) => s.threads);
+  const openThreadPopover = useCommentsStore((s) => s.openThreadPopover);
+  const [showResolved, setShowResolved] = useState(false);
+  const [composing, setComposing] = useState(false);
+
+  if (!graph) return null;
+
+  const canComment = canCommentOnGraph(graph.currentUserRole);
+  const matching = threads.filter((t) =>
+    anchor.anchorType === 'person'
+      ? t.anchorType === 'person' && t.personId === anchor.personId
+      : t.anchorType === 'connection' && t.connectionId === anchor.connectionId,
+  );
+  const openThreads = matching.filter((t) => t.status === 'open');
+  const resolvedThreads = matching.filter((t) => t.status === 'resolved');
+  const visible = showResolved ? matching : openThreads;
+
+  return (
+    <div className={styles.section}>
+      <div className={styles.sectionTitle}>
+        <span className={ui.row} style={{ gap: 5 }}>
+          <MessageSquare size={12} />
+          <span>Comments ({openThreads.length})</span>
+        </span>
+        <div className={ui.row} style={{ gap: 4 }}>
+          {resolvedThreads.length > 0 && (
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnGhost} ${ui.btnSm}`}
+              onClick={() => setShowResolved((v) => !v)}
+            >
+              {showResolved ? 'Hide resolved' : `+${resolvedThreads.length} resolved`}
+            </button>
+          )}
+          {canComment && (
+            <button
+              type="button"
+              className={`${ui.btn} ${ui.btnSm}`}
+              onClick={() => setComposing((v) => !v)}
+            >
+              <MessageSquarePlus size={12} /> Add
+            </button>
+          )}
+        </div>
+      </div>
+
+      {composing && canComment && (
+        <div className={commentStyles.inspectorThreadBox}>
+          <CommentComposer
+            autoFocus
+            placeholder="Start a thread... (@mention or #person)"
+            submitLabel="Comment"
+            onCancel={() => setComposing(false)}
+            onSubmit={async (body) => {
+              const created = await realtimeClient.createThread({
+                ...anchor,
+                body,
+              });
+              if (created) {
+                setComposing(false);
+                return true;
+              }
+              return false;
+            }}
+          />
+        </div>
+      )}
+
+      {visible.length === 0 && !composing ? (
+        <p className={ui.muted}>No open comments yet.</p>
+      ) : (
+        visible.map((thread) => (
+          <div key={thread.id} className={commentStyles.inspectorThreadBox}>
+            <CommentThreadCard
+              thread={thread}
+              onFocusAnchor={() => openThreadPopover(thread.id)}
+              onFocusPerson={onFocusPerson}
+            />
+          </div>
+        ))
+      )}
+    </div>
   );
 }

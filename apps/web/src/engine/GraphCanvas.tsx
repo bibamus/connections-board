@@ -6,12 +6,21 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Compass, Crosshair, Route, Sparkles, X } from 'lucide-react';
-import { type Connection, type ConnectionType, type Person, canEditGraph } from '@connections/shared';
+import { Compass, Crosshair, MessageSquarePlus, Route, Sparkles, X } from 'lucide-react';
+import {
+  type CommentThread,
+  type Connection,
+  type ConnectionType,
+  type Person,
+  canCommentOnGraph,
+  canEditGraph,
+} from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { useAnalyticsStore } from '../store/analyticsStore.js';
 import { useHistoryStore } from '../store/historyStore.js';
+import { useCommentsStore } from '../store/commentsStore.js';
 import { realtimeClient } from '../realtime/socketClient.js';
+import { CommentThreadPopover } from '../components/comments/CommentThreadPopover.js';
 import {
   NODE_RADIUS,
   computeEdgeGeometries,
@@ -34,6 +43,8 @@ export interface GraphCanvasHandle {
   zoomIn: () => void;
   zoomOut: () => void;
   focusPerson: (personId: string) => void;
+  focusConnection: (connectionId: string) => void;
+  focusThread: (threadId: string) => void;
   focusPeople: (personIds: string[]) => void;
   animateToPositions: (
     positions: Array<{ id: string; x: number; y: number }>,
@@ -72,6 +83,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
     // Local transient positions during drag, physics simulation, or layout animation
     const localPositionsRef = useRef<Map<string, Point>>(new Map());
+    const localPinPositionsRef = useRef<Map<string, Point>>(new Map());
     const animationRef = useRef<LayoutAnimation | null>(null);
     const clustersRef = useRef<ClusterBadge[]>([]);
     const physicsRef = useRef<PhysicsController | null>(null);
@@ -80,10 +92,12 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
     // Interaction state refs
     const hoveredPersonIdRef = useRef<string | null>(null);
     const hoveredConnectionIdRef = useRef<string | null>(null);
+    const hoveredCommentThreadIdRef = useRef<string | null>(null);
     const draggingRef = useRef<
       | { kind: 'pan'; startScreenX: number; startScreenY: number; startCamX: number; startCamY: number }
       | { kind: 'node'; personId: string; moved: boolean; startWorld: Point; offsetX: number; offsetY: number }
       | { kind: 'connect'; sourcePersonId: string; currentWorld: Point }
+      | { kind: 'comment-pin'; threadId: string; moved: boolean; startWorld: Point; offsetX: number; offsetY: number }
       | null
     >(null);
     const spaceHeldRef = useRef(false);
@@ -94,6 +108,8 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       x: number;
       y: number;
     } | null>(null);
+    const [popoverScreenPos, setPopoverScreenPos] = useState<Point | null>(null);
+    const popoverScreenPosRef = useRef<Point | null>(null);
 
     const graph = useGraphStore((s) => s.graph);
     const activeTool = useGraphStore((s) => s.activeTool);
@@ -118,6 +134,15 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       return {
         x: (sx - width / 2) / cam.scale + cam.x,
         y: (sy - height / 2) / cam.scale + cam.y,
+      };
+    }, []);
+
+    const worldToScreen = useCallback((wx: number, wy: number): Point => {
+      const cam = cameraRef.current;
+      const { width, height } = sizeRef.current;
+      return {
+        x: (wx - cam.x) * cam.scale + width / 2,
+        y: (wy - cam.y) * cam.scale + height / 2,
       };
     }, []);
 
@@ -209,6 +234,47 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       [getEffectivePositions, notifyZoom],
     );
 
+    const focusConnection = useCallback(
+      (connectionId: string) => {
+        const currentGraph = useGraphStore.getState().graph;
+        if (!currentGraph) return;
+        const conn = currentGraph.connections.find((c) => c.id === connectionId);
+        if (!conn) return;
+        const positions = getEffectivePositions(currentGraph.people);
+        const nodeRadii = getEffectiveNodeRadii(currentGraph.people);
+        const geoms = computeEdgeGeometries(currentGraph.connections, positions, nodeRadii);
+        const g = geoms.find((item) => item.connectionId === connectionId);
+        if (!g) return;
+        cameraRef.current.x = g.labelPoint.x;
+        cameraRef.current.y = g.labelPoint.y;
+        if (cameraRef.current.scale < 0.85) {
+          cameraRef.current.scale = 1;
+          notifyZoom();
+        }
+      },
+      [getEffectiveNodeRadii, getEffectivePositions, notifyZoom],
+    );
+
+    const focusThread = useCallback(
+      (threadId: string) => {
+        const thread = useCommentsStore.getState().threads.find((t) => t.id === threadId);
+        if (!thread) return;
+        if (thread.anchorType === 'person' && thread.personId) {
+          focusPerson(thread.personId);
+        } else if (thread.anchorType === 'connection' && thread.connectionId) {
+          focusConnection(thread.connectionId);
+        } else if (thread.anchorType === 'canvas' && thread.x !== null && thread.y !== null) {
+          cameraRef.current.x = thread.x;
+          cameraRef.current.y = thread.y;
+          if (cameraRef.current.scale < 0.85) {
+            cameraRef.current.scale = 1;
+            notifyZoom();
+          }
+        }
+      },
+      [focusConnection, focusPerson, notifyZoom],
+    );
+
     const focusPeople = useCallback(
       (personIds: string[]) => {
         const currentGraph = useGraphStore.getState().graph;
@@ -279,13 +345,15 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         zoomIn: () => zoomBy(1.2),
         zoomOut: () => zoomBy(1 / 1.2),
         focusPerson,
+        focusConnection,
+        focusThread,
         focusPeople,
         animateToPositions,
         clearClusters: () => {
           clustersRef.current = [];
         },
       }),
-      [animateToPositions, fitToScreen, focusPeople, focusPerson, zoomBy],
+      [animateToPositions, fitToScreen, focusConnection, focusPeople, focusPerson, focusThread, zoomBy],
     );
 
     // Initialize Physics Controller
@@ -461,6 +529,65 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         return best;
       },
       [],
+    );
+
+    const getThreadWorldBadgePos = useCallback(
+      (
+        thread: CommentThread,
+        positions: Map<string, Point>,
+        edgeLabelMap: Map<string, Point>,
+        nodeRadii?: Map<string, number>,
+      ): Point | null => {
+        if (thread.anchorType === 'person' && thread.personId) {
+          const pos = positions.get(thread.personId);
+          if (!pos) return null;
+          const r = nodeRadii?.get(thread.personId) ?? NODE_RADIUS;
+          return { x: pos.x + r * 0.78, y: pos.y + r * 0.72 };
+        }
+        if (thread.anchorType === 'connection' && thread.connectionId) {
+          const mid = edgeLabelMap.get(thread.connectionId);
+          if (!mid) return null;
+          return { x: mid.x + 18, y: mid.y - 16 };
+        }
+        if (thread.anchorType === 'canvas' && thread.x !== null && thread.y !== null) {
+          const lp = localPinPositionsRef.current.get(thread.id);
+          return lp ?? { x: thread.x, y: thread.y };
+        }
+        return null;
+      },
+      [],
+    );
+
+    const hitTestCommentBadge = useCallback(
+      (
+        world: Point,
+        positions: Map<string, Point>,
+        connections: Connection[],
+        nodeRadii?: Map<string, number>,
+      ): { thread: CommentThread; badgePos: Point } | null => {
+        const commentsState = useCommentsStore.getState();
+        if (!commentsState.showCommentPins || useHistoryStore.getState().previewRevision !== null) {
+          return null;
+        }
+        const openThreads = commentsState.threads.filter((t) => t.status === 'open');
+        if (openThreads.length === 0) return null;
+
+        const geoms = computeEdgeGeometries(connections, positions, nodeRadii);
+        const edgeLabelMap = new Map(geoms.map((g) => [g.connectionId, g.labelPoint]));
+
+        // Check in reverse order so top-most rendered pin wins
+        const hitRadius = Math.max(13, 14 / Math.max(0.5, cameraRef.current.scale));
+        for (let i = openThreads.length - 1; i >= 0; i--) {
+          const thread = openThreads[i]!;
+          const badgePos = getThreadWorldBadgePos(thread, positions, edgeLabelMap, nodeRadii);
+          if (!badgePos) continue;
+          if (Math.hypot(world.x - badgePos.x, world.y - badgePos.y) <= hitRadius) {
+            return { thread, badgePos };
+          }
+        }
+        return null;
+      },
+      [getThreadWorldBadgePos],
     );
 
     // Main 60fps Canvas Render Loop
@@ -1359,6 +1486,173 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             }
           }
 
+          // Comment Pins & Entity Thread Badges (open threads + active draft pin)
+          const commentsState = useCommentsStore.getState();
+          const edgeLabelMap = new Map(edgeGeoms.map((g) => [g.connectionId, g.labelPoint]));
+
+          if (!isPreviewMode && commentsState.showCommentPins) {
+            // Group open threads per person/connection so multiple threads on same entity show combined badge cleanly
+            const openThreads = commentsState.threads.filter((t) => t.status === 'open');
+            const personThreadMap = new Map<string, CommentThread[]>();
+            const connThreadMap = new Map<string, CommentThread[]>();
+            const canvasThreads: CommentThread[] = [];
+
+            for (const t of openThreads) {
+              if (t.anchorType === 'person' && t.personId) {
+                const list = personThreadMap.get(t.personId) ?? [];
+                list.push(t);
+                personThreadMap.set(t.personId, list);
+              } else if (t.anchorType === 'connection' && t.connectionId) {
+                const list = connThreadMap.get(t.connectionId) ?? [];
+                list.push(t);
+                connThreadMap.set(t.connectionId, list);
+              } else if (t.anchorType === 'canvas' && t.x !== null && t.y !== null) {
+                canvasThreads.push(t);
+              }
+            }
+
+            const drawCommentPinBadge = (
+              bx: number,
+              by: number,
+              count: number,
+              isActive: boolean,
+              isHoveredPin: boolean,
+              isCanvasPin: boolean,
+            ) => {
+              ctx.save();
+              ctx.shadowColor = 'rgba(15, 23, 42, 0.22)';
+              ctx.shadowBlur = isActive ? 12 : 6;
+              ctx.shadowOffsetY = 2;
+
+              const radius = isCanvasPin ? 13 : 10.5;
+              if (isCanvasPin) {
+                // Speech-bubble teardrop pin anchored cleanly at (bx, by)
+                ctx.beginPath();
+                ctx.arc(bx, by, radius, 0, Math.PI * 2);
+                ctx.fillStyle = isActive ? '#4f46e5' : isHoveredPin ? '#6366f1' : accentColor;
+                ctx.fill();
+                ctx.strokeStyle = surfaceColor;
+                ctx.lineWidth = isActive ? 2.6 : 2;
+                ctx.stroke();
+
+                // Small pointer tail at bottom-left
+                ctx.shadowColor = 'transparent';
+                ctx.beginPath();
+                ctx.moveTo(bx - radius * 0.72, by + radius * 0.55);
+                ctx.lineTo(bx - radius * 1.05, by + radius * 1.08);
+                ctx.lineTo(bx - radius * 0.15, by + radius * 0.88);
+                ctx.closePath();
+                ctx.fillStyle = isActive ? '#4f46e5' : isHoveredPin ? '#6366f1' : accentColor;
+                ctx.fill();
+              } else {
+                ctx.beginPath();
+                ctx.arc(bx, by, radius, 0, Math.PI * 2);
+                ctx.fillStyle = isActive ? '#4f46e5' : isHoveredPin ? '#6366f1' : accentColor;
+                ctx.fill();
+                ctx.strokeStyle = surfaceColor;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+              }
+
+              ctx.shadowColor = 'transparent';
+              ctx.font = '700 10.5px Inter, sans-serif';
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(count > 9 ? '9+' : String(count), bx, by + 0.5);
+              ctx.restore();
+            };
+
+            for (const [personId, list] of personThreadMap.entries()) {
+              if (hideNonEgo && egoNodeSet && !egoNodeSet.has(personId)) continue;
+              const pos = positions.get(personId);
+              if (!pos) continue;
+              const r = nodeRadii?.get(personId) ?? NODE_RADIUS;
+              const totalMsgs = list.reduce((acc, t) => acc + t.comments.length, 0);
+              const isActive = list.some((t) => t.id === commentsState.activeThreadId);
+              const isHov = list.some((t) => t.id === hoveredCommentThreadIdRef.current);
+              drawCommentPinBadge(pos.x + r * 0.78, pos.y + r * 0.72, totalMsgs, isActive, isHov, false);
+            }
+
+            for (const [connId, list] of connThreadMap.entries()) {
+              if (hideNonEgo && egoEdgeSet && !egoEdgeSet.has(connId)) continue;
+              const mid = edgeLabelMap.get(connId);
+              if (!mid) continue;
+              const totalMsgs = list.reduce((acc, t) => acc + t.comments.length, 0);
+              const isActive = list.some((t) => t.id === commentsState.activeThreadId);
+              const isHov = list.some((t) => t.id === hoveredCommentThreadIdRef.current);
+              drawCommentPinBadge(mid.x + 18, mid.y - 16, totalMsgs, isActive, isHov, false);
+            }
+
+            for (const thread of canvasThreads) {
+              const lp = localPinPositionsRef.current.get(thread.id);
+              const px = lp ? lp.x : thread.x!;
+              const py = lp ? lp.y : thread.y!;
+              const isActive = commentsState.activeThreadId === thread.id;
+              const isHov = hoveredCommentThreadIdRef.current === thread.id;
+              drawCommentPinBadge(px, py, thread.comments.length, isActive, isHov, true);
+            }
+
+            // Draft canvas pin indicator
+            if (commentsState.draftAnchor?.anchorType === 'canvas') {
+              const { x: dx, y: dy } = commentsState.draftAnchor;
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(dx, dy, 13, 0, Math.PI * 2);
+              ctx.fillStyle = accentColor;
+              ctx.fill();
+              ctx.strokeStyle = surfaceColor;
+              ctx.lineWidth = 2.5;
+              ctx.stroke();
+              ctx.font = '700 13px Inter, sans-serif';
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText('+', dx, dy + 0.5);
+              ctx.restore();
+            }
+          }
+
+          // Project active thread / draft anchor to screen coords for floating CommentThreadPopover
+          let nextPopScreen: Point | null = null;
+          if (!isPreviewMode && (commentsState.activeThreadId || commentsState.draftAnchor)) {
+            let anchorWorld: Point | null = null;
+            if (commentsState.activeThreadId) {
+              const t = commentsState.threads.find((item) => item.id === commentsState.activeThreadId);
+              if (t) {
+                anchorWorld = getThreadWorldBadgePos(t, positions, edgeLabelMap, nodeRadii);
+              }
+            } else if (commentsState.draftAnchor) {
+              const draft = commentsState.draftAnchor;
+              if (draft.anchorType === 'person') {
+                const p = positions.get(draft.personId);
+                if (p) {
+                  const r = nodeRadii?.get(draft.personId) ?? NODE_RADIUS;
+                  anchorWorld = { x: p.x + r * 0.78, y: p.y + r * 0.72 };
+                }
+              } else if (draft.anchorType === 'connection') {
+                const mid = edgeLabelMap.get(draft.connectionId);
+                if (mid) anchorWorld = { x: mid.x + 18, y: mid.y - 16 };
+              } else {
+                anchorWorld = { x: draft.x, y: draft.y };
+              }
+            }
+            if (anchorWorld) {
+              nextPopScreen = worldToScreen(anchorWorld.x, anchorWorld.y);
+            }
+          }
+          const prevPop = popoverScreenPosRef.current;
+          const changed =
+            (nextPopScreen === null) !== (prevPop === null) ||
+            (nextPopScreen !== null &&
+              prevPop !== null &&
+              (Math.abs(nextPopScreen.x - prevPop.x) > 0.6 ||
+                Math.abs(nextPopScreen.y - prevPop.y) > 0.6));
+          if (changed) {
+            popoverScreenPosRef.current = nextPopScreen;
+            setPopoverScreenPos(nextPopScreen);
+          }
+
           // Remote Collaborator Live Cursors
           for (const peer of state.roster) {
             if (peer.socketId === state.mySocketId || !peer.cursor) continue;
@@ -1407,7 +1701,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
       rafId = requestAnimationFrame(render);
       return () => cancelAnimationFrame(rafId);
-    }, [getEffectiveNodeRadii, getEffectivePositions]);
+    }, [getEffectiveNodeRadii, getEffectivePositions, getThreadWorldBadgePos, worldToScreen]);
 
     // Pointer Event Handlers
     const getCanvasCoords = (e: React.PointerEvent<HTMLCanvasElement>): Point => {
@@ -1445,6 +1739,62 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       const editable =
         canEditGraph(currentGraph.currentUserRole) &&
         useHistoryStore.getState().previewRevision === null;
+      const commentable =
+        canCommentOnGraph(currentGraph.currentUserRole) &&
+        useHistoryStore.getState().previewRevision === null;
+
+      // Check comment badges / canvas pins first
+      const hitBadge = hitTestCommentBadge(worldPt, positions, currentGraph.connections, nodeRadii);
+      if (hitBadge) {
+        if (hitBadge.thread.anchorType === 'canvas' && commentable) {
+          draggingRef.current = {
+            kind: 'comment-pin',
+            threadId: hitBadge.thread.id,
+            moved: false,
+            startWorld: worldPt,
+            offsetX: hitBadge.badgePos.x - worldPt.x,
+            offsetY: hitBadge.badgePos.y - worldPt.y,
+          };
+          setCursorStyle('grabbing');
+        } else {
+          useCommentsStore.getState().openThreadPopover(hitBadge.thread.id);
+        }
+        return;
+      }
+
+      // Comment tool -> drop comment anchor on person, connection, or empty canvas
+      if (state.activeTool === 'comment' && commentable) {
+        const hitPersonForComment = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
+        if (hitPersonForComment) {
+          useCommentsStore
+            .getState()
+            .startDraftComment({ anchorType: 'person', personId: hitPersonForComment.id });
+          return;
+        }
+        const hitConnForComment = hitTestConnection(
+          worldPt,
+          currentGraph.connections,
+          positions,
+          nodeRadii,
+        );
+        if (hitConnForComment) {
+          useCommentsStore
+            .getState()
+            .startDraftComment({ anchorType: 'connection', connectionId: hitConnForComment.id });
+          return;
+        }
+        useCommentsStore.getState().startDraftComment({
+          anchorType: 'canvas',
+          x: Number(worldPt.x.toFixed(1)),
+          y: Number(worldPt.y.toFixed(1)),
+        });
+        return;
+      }
+
+      // Close open comment popover when clicking elsewhere on canvas
+      if (useCommentsStore.getState().activeThreadId || useCommentsStore.getState().draftAnchor) {
+        useCommentsStore.getState().closePopover();
+      }
 
       // Add Person tool
       if (state.activeTool === 'add-person' && editable) {
@@ -1569,6 +1919,17 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
           hoveredPersonIdRef.current = target?.id ?? null;
           return;
         }
+        if (drag.kind === 'comment-pin') {
+          const nx = worldPt.x + drag.offsetX;
+          const ny = worldPt.y + drag.offsetY;
+          if (!drag.moved && Math.hypot(worldPt.x - drag.startWorld.x, worldPt.y - drag.startWorld.y) > 3) {
+            drag.moved = true;
+          }
+          if (drag.moved) {
+            localPinPositionsRef.current.set(drag.threadId, { x: nx, y: ny });
+          }
+          return;
+        }
         if (drag.kind === 'node') {
           const nx = worldPt.x + drag.offsetX;
           const ny = worldPt.y + drag.offsetY;
@@ -1603,19 +1964,36 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         return;
       }
 
+      const hitBadge = hitTestCommentBadge(worldPt, positions, currentGraph.connections, nodeRadii);
+      hoveredCommentThreadIdRef.current = hitBadge?.thread.id ?? null;
+      if (hitBadge) {
+        hoveredPersonIdRef.current = null;
+        hoveredConnectionIdRef.current = null;
+        setCursorStyle('pointer');
+        return;
+      }
+
       const hitPerson = hitTestPerson(worldPt, currentGraph.people, positions, nodeRadii);
       hoveredPersonIdRef.current = hitPerson?.id ?? null;
       if (hitPerson) {
         hoveredConnectionIdRef.current = null;
-        setCursorStyle(state.activeTool === 'connect' ? 'crosshair' : 'pointer');
+        setCursorStyle(
+          state.activeTool === 'connect' || state.activeTool === 'comment'
+            ? 'crosshair'
+            : 'pointer',
+        );
         return;
       }
 
       const hitConn = hitTestConnection(worldPt, currentGraph.connections, positions, nodeRadii);
       hoveredConnectionIdRef.current = hitConn?.id ?? null;
       if (hitConn) {
-        setCursorStyle('pointer');
-      } else if (state.activeTool === 'add-person' || state.activeTool === 'connect') {
+        setCursorStyle(state.activeTool === 'comment' ? 'crosshair' : 'pointer');
+      } else if (
+        state.activeTool === 'add-person' ||
+        state.activeTool === 'connect' ||
+        state.activeTool === 'comment'
+      ) {
         setCursorStyle('crosshair');
       } else {
         setCursorStyle('grab');
@@ -1634,6 +2012,22 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       setCursorStyle(state.activeTool === 'select' ? 'grab' : 'crosshair');
 
       if (!drag || !currentGraph) return;
+
+      if (drag.kind === 'comment-pin') {
+        if (drag.moved) {
+          const finalPos = localPinPositionsRef.current.get(drag.threadId);
+          if (finalPos) {
+            await realtimeClient.updateThread(drag.threadId, {
+              x: Number(finalPos.x.toFixed(1)),
+              y: Number(finalPos.y.toFixed(1)),
+            });
+            localPinPositionsRef.current.delete(drag.threadId);
+          }
+        } else {
+          useCommentsStore.getState().openThreadPopover(drag.threadId);
+        }
+        return;
+      }
 
       if (drag.kind === 'connect') {
         const screenPt = getCanvasCoords(e);
@@ -1679,6 +2073,7 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
       realtimeClient.emitCursor(null);
       hoveredPersonIdRef.current = null;
       hoveredConnectionIdRef.current = null;
+      hoveredCommentThreadIdRef.current = null;
     };
 
     const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1757,9 +2152,11 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
         ? 'Click anywhere on the canvas to place a new person (Esc to cancel)'
         : activeTool === 'connect'
           ? 'Drag from one person to another to create a connection (Esc to cancel)'
-          : physicsEnabled
-            ? 'Physics Mode ON — drag any person to pull connected people organically'
-            : null;
+          : activeTool === 'comment'
+            ? 'Click any person, connection, or canvas area to add a comment (Esc to cancel)'
+            : physicsEnabled
+              ? 'Physics Mode ON — drag any person to pull connected people organically'
+              : null;
 
     return (
       <div ref={wrapperRef} className={styles.canvasWrapper}>
@@ -1778,6 +2175,16 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
 
         {modeHintText && <div className={styles.modeHint}>{modeHintText}</div>}
 
+        <CommentThreadPopover
+          screenPosition={popoverScreenPos}
+          containerSize={sizeRef.current}
+          onFocusPerson={(pid) => {
+            useGraphStore.getState().selectPerson(pid);
+            focusPerson(pid);
+          }}
+          onFocusThread={focusThread}
+        />
+
         {contextMenu && contextPerson && graph && (
           <div
             className={styles.contextMenu}
@@ -1785,6 +2192,21 @@ export const GraphCanvas = forwardRef<GraphCanvasHandle, GraphCanvasProps>(
             onPointerDown={(e) => e.stopPropagation()}
           >
             <div className={styles.contextMenuHeader}>{contextPerson.name}</div>
+            {canCommentOnGraph(graph.currentUserRole) &&
+              useHistoryStore.getState().previewRevision === null && (
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => {
+                    useCommentsStore
+                      .getState()
+                      .startDraftComment({ anchorType: 'person', personId: contextPerson.id });
+                    setContextMenu(null);
+                  }}
+                >
+                  <MessageSquarePlus size={14} /> Add comment
+                </button>
+              )}
             <button
               type="button"
               className={styles.contextMenuItem}

@@ -3,7 +3,7 @@
 | Field | Value |
 | :--- | :--- |
 | **Feature ID** | `FEAT-07` |
-| **Status** | `Planned` |
+| **Status** | ✅ `Done` |
 | **Priority** | `P2 — Medium` |
 | **Effort** | `M` |
 | **Milestone** | `M3 — Temporal & Deep Collaboration` |
@@ -121,26 +121,26 @@ Additions to `apps/server/src/db/schema.ts`:
 ## 6. Implementation Checklist
 
 ### Shared & Database
-- [ ] Add `CommentThread`, `Comment`, `Notification` types & Zod schemas in `packages/shared`.
-- [ ] Add `comment_threads`, `comments`, and `notifications` tables to `apps/server/src/db/schema.ts`.
-- [ ] Add Socket.IO comment & personal notification event contracts.
+- [x] Add `CommentThread`, `Comment`, `Notification` types & Zod schemas in `packages/shared`.
+- [x] Add `comment_threads`, `comments`, and `notifications` tables to `apps/server/src/db/schema.ts`.
+- [x] Add Socket.IO comment & personal notification event contracts.
 
 ### Backend
-- [ ] Implement `CommentService` & `NotificationService` with `commenter` role authorization (`FEAT-01`).
-- [ ] Parse `@mention` tokens server-side to persist verified `notifications` rows and push live `notification:new` events to `user:<userId>` rooms.
-- [ ] Add REST routes and Socket.IO handlers for threads, comments, reactions, and notifications.
-- [ ] Ensure deleting a Person or Connection cascades cleanly to attached threads and notifies room clients.
+- [x] Implement `CommentService` & `NotificationService` with `commenter` role authorization (`FEAT-01`).
+- [x] Parse `@mention` tokens server-side to persist verified `notifications` rows and push live `notification:new` events to `user:<userId>` rooms.
+- [x] Add REST routes and Socket.IO handlers for threads, comments, reactions, and notifications.
+- [x] Ensure deleting a Person or Connection cascades cleanly to attached threads and notifies room clients.
 
 ### Frontend
-- [ ] Create `commentsStore` and wire Socket.IO listeners.
-- [ ] Add `Comment` tool (`C`) to `CanvasToolbar` and comment pin rendering + hit-testing to `GraphCanvas`.
-- [ ] Build `CommentComposer` with `@mention` and `#person` autocomplete.
-- [ ] Build `CommentThreadPopover`, `CommentsAndActivityDrawer`, and `NotificationBell` in `HeaderBar`.
-- [ ] Integrate inline entity thread list into `PersonInspector` and `ConnectionInspector`.
+- [x] Create `commentsStore` and wire Socket.IO listeners.
+- [x] Add `Comment` tool (`C`) to `CanvasToolbar` and comment pin rendering + hit-testing to `GraphCanvas`.
+- [x] Build `CommentComposer` with `@mention` and `#person` autocomplete.
+- [x] Build `CommentThreadPopover`, `CommentsAndActivityDrawer`, and `NotificationBell` in `HeaderBar`.
+- [x] Integrate inline entity thread list into `PersonInspector` and `ConnectionInspector`.
 
 ### Testing & Verification
-- [ ] Integration tests verifying `commenter` role can create/reply to comments while being blocked from editing nodes/connections.
-- [ ] Multi-socket test confirming User A's comment and `@mention` appear immediately on User B's canvas and notification bell.
+- [x] Integration tests verifying `commenter` role can create/reply to comments while being blocked from editing nodes/connections.
+- [x] Multi-socket test confirming User A's comment and `@mention` appear immediately on User B's canvas and notification bell.
 
 ---
 

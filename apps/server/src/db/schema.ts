@@ -12,6 +12,8 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import type {
+  CommentAnchorType,
+  CommentThreadStatus,
   ConnectionDirection,
   GraphEventPayload,
   GraphEventType,
@@ -20,6 +22,8 @@ import type {
   InviteRole,
   LineStyle,
   LinkAccess,
+  NotificationKind,
+  NotificationPayload,
   PropertyBag,
   PropertyDefinition,
   PropertyFieldType,
@@ -297,4 +301,75 @@ export const graphSnapshots = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [index('graph_snapshots_graph_revision_idx').on(table.graphId, table.revision)],
+);
+
+export const commentThreads = pgTable(
+  'comment_threads',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    graphId: uuid('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    anchorType: text('anchor_type').$type<CommentAnchorType>().notNull(),
+    personId: uuid('person_id').references(() => people.id, { onDelete: 'cascade' }),
+    connectionId: uuid('connection_id').references(() => connections.id, { onDelete: 'cascade' }),
+    x: doublePrecision('x'),
+    y: doublePrecision('y'),
+    status: text('status').$type<CommentThreadStatus>().notNull().default('open'),
+    resolvedByUserId: uuid('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('comment_threads_graph_status_idx').on(table.graphId, table.status),
+    index('comment_threads_person_idx').on(table.personId),
+    index('comment_threads_connection_idx').on(table.connectionId),
+  ],
+);
+
+export const comments = pgTable(
+  'comments',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    threadId: uuid('thread_id')
+      .notNull()
+      .references(() => commentThreads.id, { onDelete: 'cascade' }),
+    graphId: uuid('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    authorUserId: uuid('author_user_id').references(() => users.id, { onDelete: 'set null' }),
+    authorName: text('author_name').notNull(),
+    authorColor: text('author_color').notNull().default('#6366f1'),
+    body: text('body').notNull(),
+    mentionedUserIds: jsonb('mentioned_user_ids').$type<string[]>().notNull().default([]),
+    mentionedPersonIds: jsonb('mentioned_person_ids').$type<string[]>().notNull().default([]),
+    reactions: jsonb('reactions').$type<Record<string, string[]>>().notNull().default({}),
+    editedAt: timestamp('edited_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('comments_thread_created_idx').on(table.threadId, table.createdAt),
+    index('comments_graph_created_idx').on(table.graphId, table.createdAt),
+  ],
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    graphId: uuid('graph_id')
+      .notNull()
+      .references(() => graphs.id, { onDelete: 'cascade' }),
+    kind: text('kind').$type<NotificationKind>().notNull(),
+    payload: jsonb('payload').$type<NotificationPayload>().notNull(),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('notifications_user_created_idx').on(table.userId, table.createdAt)],
 );

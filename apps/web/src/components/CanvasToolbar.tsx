@@ -7,6 +7,9 @@ import {
   GitBranch,
   LayoutGrid,
   Maximize2,
+  MessageSquare,
+  MessageSquareOff,
+  MessageSquarePlus,
   MousePointer2,
   Redo2,
   RotateCcw,
@@ -18,10 +21,11 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { type LayoutMode, canEditGraph } from '@connections/shared';
+import { type LayoutMode, canCommentOnGraph, canEditGraph } from '@connections/shared';
 import { useGraphStore } from '../store/graphStore.js';
 import { useAnalyticsStore } from '../store/analyticsStore.js';
 import { useHistoryStore } from '../store/historyStore.js';
+import { useCommentsStore } from '../store/commentsStore.js';
 import { detectCommunitiesLouvain } from '../engine/analytics/index.js';
 import { computeAutoLayout, type ClusterBadge } from '../engine/layouts/index.js';
 import { realtimeClient } from '../realtime/socketClient.js';
@@ -80,12 +84,19 @@ export function CanvasToolbar({
   const undoRedoBusy = useHistoryStore((s) => s.undoRedoBusy);
   const previewRevision = useHistoryStore((s) => s.previewRevision);
 
+  const showCommentPins = useCommentsStore((s) => s.showCommentPins);
+  const toggleShowCommentPins = useCommentsStore((s) => s.toggleShowCommentPins);
+  const openThreadCount = useCommentsStore(
+    (s) => s.threads.filter((t) => t.status === 'open').length,
+  );
+
   const [sorting, setSorting] = useState(false);
 
   if (!graph) return null;
 
   const isPreview = previewRevision !== null;
   const editable = canEditGraph(graph.currentUserRole) && !isPreview;
+  const commentable = canCommentOnGraph(graph.currentUserRole) && !isPreview;
   const topUndo = undoStack[undoStack.length - 1];
   const topRedo = redoStack[redoStack.length - 1];
 
@@ -200,6 +211,33 @@ export function CanvasToolbar({
             <Redo2 size={15} />
           </button>
         </>
+      )}
+
+      {commentable && (
+        <button
+          type="button"
+          className={`${ui.btn} ${activeTool === 'comment' ? ui.btnActive : ''}`}
+          onClick={() => setActiveTool(activeTool === 'comment' ? 'select' : 'comment')}
+          title="Comment tool — click any person, connection, or canvas area (C)"
+        >
+          <MessageSquarePlus size={15} /> Comment
+        </button>
+      )}
+
+      {!isPreview && (
+        <button
+          type="button"
+          className={`${ui.btn} ${ui.btnIcon} ${showCommentPins && openThreadCount > 0 ? ui.btnActive : ''}`}
+          onClick={toggleShowCommentPins}
+          title={
+            showCommentPins
+              ? `Hide comment pins on canvas (${openThreadCount} open)`
+              : `Show comment pins on canvas (${openThreadCount} open)`
+          }
+          aria-label="Toggle comment pins"
+        >
+          {showCommentPins ? <MessageSquare size={15} /> : <MessageSquareOff size={15} />}
+        </button>
       )}
 
       <div className={styles.sep} />
